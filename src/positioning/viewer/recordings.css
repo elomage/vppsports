@@ -43,3 +43,12 @@ table.cfg th,table.cfg td{border-bottom:1px solid var(--line);padding:4px 8px;te
 #cfgBox{overflow-x:auto}
 .rec-main,.rec-side{overflow-x:clip}
 #map canvas,#map .leaflet-overlay-pane canvas{background:transparent!important;border:0!important;border-radius:0!important;box-shadow:none!important}
+.field.inline{display:inline-flex;flex-direction:row;align-items:center;gap:6px;font-size:13px}
+table.det td input{font:inherit;font-size:12px;padding:2px 4px;border:1px solid var(--line);border-radius:6px}
+#detBox{overflow-x:auto;margin:8px 0}
+.trip .help{color:var(--muted)}
+.press-dot{display:inline-block;width:12px;height:12px;border-radius:50% 50% 50% 0;transform:rotate(-45deg);background:#7c3aed;border:1.5px solid #fff;box-shadow:0 0 0 1px #7c3aed}
+.press-toggle{cursor:pointer}
+#timeline .press rect{transition:opacity .15s}
+#timeline .press.hi rect{opacity:.45}
+.legendline{display:flex;flex-wrap:wrap;align-items:center;gap:4px 6px}

@@ -1,11 +1,11 @@
-"""python -m positioning <komanda>: split | process | sync | fuse | video | list | serve"""
+"""python -m positioning <komanda>: list | process-recording | detect | split | resize | reslice | process | sync | fuse | video | serve"""
 from __future__ import annotations
 
 import argparse
 import json
 import sys
 
-from . import fusion, imu_sync, pipeline, recordings, server, splitter, video
+from . import detect, fusion, imu_sync, pipeline, recordings, server, splitter, trip_data, video
 
 
 def _p(obj) -> None:
@@ -13,11 +13,27 @@ def _p(obj) -> None:
 
 
 def main(argv: list[str] | None = None) -> int:
+    for stream in (sys.stdout, sys.stderr):  # Windows konsole (cp1252) nespēj izdrukāt latviešu burtus
+        try:
+            stream.reconfigure(encoding="utf-8")
+        except (AttributeError, ValueError):
+            pass
     ap = argparse.ArgumentParser(prog="positioning")
     sub = ap.add_subparsers(dest="cmd", required=True)
     sub.add_parser("list", help="garie ieraksti")
+    s = sub.add_parser("process-recording", help="1. solis: CSV/RINEX/single/PPK VISAM ierakstam, tad braucieni tiek izgriezti no jauna")
+    s.add_argument("recording"); s.add_argument("--steps", default="csv,rinex,observation_single,ppk")
+    s.add_argument("--base", default="auto"); s.add_argument("--ppk-mode", default="all"); s.add_argument("--no-reslice", action="store_true")
+    s = sub.add_parser("detect", help="2. solis: atrast braucienus (kustība + SYNC pogas)")
+    s.add_argument("recording"); s.add_argument("--create", action="store_true", help="uzreiz izveidot atzīmētos")
+    s.add_argument("--set", action="append", default=[], help="PARAM=VĒRTĪBA (piem. v_move_mps=3), atkārtojams")
     s = sub.add_parser("split", help="izveido braucienu laika logā")
     s.add_argument("recording"); s.add_argument("start"); s.add_argument("end"); s.add_argument("--name", default="")
+    s.add_argument("--separate", action="store_true", help="neņemt rezultātus no visa ieraksta (rezerves režīms griezt->PPK)")
+    s = sub.add_parser("resize", help="mainīt brauciena logu (PPK netiek pārrēķināts)")
+    s.add_argument("trip"); s.add_argument("start"); s.add_argument("end")
+    s = sub.add_parser("reslice", help="atjaunot brauciena(-u) GNSS rezultātus no visa ieraksta")
+    s.add_argument("target", help="brauciena id vai ieraksta id (tad visi tā braucieni)")
     s = sub.add_parser("process", help="CSV/RINEX/PPK braucienam")
     s.add_argument("trip"); s.add_argument("--steps", default="csv,rinex,observation_single")
     s.add_argument("--base", default="auto"); s.add_argument("--ppk-mode", default="all")
@@ -37,8 +53,30 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if a.cmd == "list":
             _p(recordings.list_recordings())
+        elif a.cmd == "process-recording":
+            r = pipeline.process_recording(a.recording, a.steps.split(","), a.base, a.ppk_mode, reslice=not a.no_reslice, log=print)
+            _p({k: v for k, v in r.items() if k != "results"})
+            return 0 if r["ok"] else 1
+        elif a.cmd == "detect":
+            params = {}
+            for item in a.set:
+                k, _, v = item.partition("=")
+                params[k] = v.lower() in ("1", "true", "yes") if k == "include_static" else float(v)
+            r = detect.detect(a.recording, params)
+            for c in r["candidates"]:
+                print(f"{'x' if c['selected'] else ' '} {c['start_utc']} .. {c['end_utc']}  {c['duration_s']:6.0f} s  "
+                      f"{c['peak_mps'] * 3.6:5.0f} km/h  {c['distance_m']:6.0f} m  dh {c['height_change_m']:+6.1f}  "
+                      f"{c['boundary']:<13} {c['direction']} {'pārklājas: ' + ','.join(c['overlaps']) if c['overlaps'] else ''}")
+            if a.create:
+                made = detect.create(a.recording, [{"start_utc": c["start_utc"], "end_utc": c["end_utc"], "name": c["suggested_name"]}
+                                                   for c in r["candidates"] if c["selected"]])
+                _p([{"id": t["id"], "start_utc": t["start_utc"], "end_utc": t["end_utc"]} for t in made])
         elif a.cmd == "split":
-            _p(splitter.split(a.recording, a.start, a.end, a.name))
+            _p(splitter.split(a.recording, a.start, a.end, a.name, from_parent=not a.separate))
+        elif a.cmd == "resize":
+            _p(splitter.resize(a.trip, a.start, a.end))
+        elif a.cmd == "reslice":
+            _p(trip_data.import_from_parent(a.target) if "__t" in a.target else trip_data.reslice_all(a.target))
         elif a.cmd == "process":
             r = pipeline.process(a.trip, a.steps.split(","), a.base, a.ppk_mode, log=print)
             return 0 if r["ok"] else 1

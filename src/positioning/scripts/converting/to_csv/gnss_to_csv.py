@@ -54,6 +54,12 @@ class PointRow:
     y: float
     z: float
     direction_deg: Optional[float]
+    quality: Optional[int] = None  # RTKLIB Q (1 fix, 2 float, 3 sbas, 4 dgps, 5 single, 6 ppp), tikai no .pos
+
+
+# RTKLIB Q -> pozīcijas tips, ko fūzija pazīst (config/fusion_defaults.json gnss_sigma_by_position_type):
+# fix 0.05 m, float 0.3 m, dgps 0.8 m, single 2.5 m. Bez tā "fixed" PPK fails, kurā lielākoties ir float, saņemtu 0.05 m.
+RTKLIB_Q_POSITION_TYPE = {1: "NARROW_INT", 2: "NARROW_FLOAT", 3: "SBAS", 4: "PSRDIFF", 5: "SINGLE", 6: "PPP"}
 
 
 def gpsweek_tow_ms_to_utc(week: int, tow_ms: int, leap_seconds: int = 18) -> datetime:
@@ -118,18 +124,23 @@ def bearing_from_ecef(p1: tuple[float, float, float], p2: tuple[float, float, fl
 
 def write_csv(rows: Iterable[PointRow], csv_path: Path) -> None:
     csv_path.parent.mkdir(parents=True, exist_ok=True)
+    rows = list(rows)
+    with_quality = any(row.quality is not None for row in rows)
     with csv_path.open("w", newline="", encoding="utf-8") as f:
         w = csv.writer(f)
-        w.writerow(["time", "x", "y", "z", "direction"])
+        w.writerow(["time", "x", "y", "z", "direction"] + (["q", "position_type"] if with_quality else []))
         for row in rows:
             direction = "" if row.direction_deg is None else f"{row.direction_deg:.3f}"
-            w.writerow([
+            out = [
                 row.time_iso,
                 f"{row.x:.4f}",
                 f"{row.y:.4f}",
                 f"{row.z:.4f}",
                 direction,
-            ])
+            ]
+            if with_quality:
+                out += ["" if row.quality is None else row.quality, RTKLIB_Q_POSITION_TYPE.get(row.quality, "")]
+            w.writerow(out)
 
 
 # ----------------------------
@@ -346,7 +357,11 @@ def parse_rtklib_pos(pos_path: Path) -> list[PointRow]:
 
             xyz = (x, y, z)
             direction = bearing_from_ecef(last_xyz, xyz) if last_xyz is not None else None
-            rows.append(PointRow(dt.isoformat(), x, y, z, direction))
+            try:
+                quality = int(parts[5])
+            except (IndexError, ValueError):
+                quality = None
+            rows.append(PointRow(dt.isoformat(), x, y, z, direction, quality))
             last_xyz = xyz
 
     if not rows:

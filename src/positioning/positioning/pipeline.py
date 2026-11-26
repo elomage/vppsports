@@ -57,12 +57,50 @@ def process(trip_id: str, steps: list[str] | None = None, base: str = "auto", pp
             step_ok = step_ok and res["returncode"] == 0
         if step_ok:
             store.update_trip(trip_id, status={step: store.now()})
+            if step in ("csv", "observation_single", "ppk"):  # brauciena paša rezultāti aizstāj izgrieztos
+                store.update_trip(trip_id, results_origin={"mode": "trip", "processed": store.now()})
         elif step != "ppk":
             ok = False
             break
         else:
             ok = False
     return {"ok": ok, "trip": trip_id, "results": results}
+
+
+def process_recording(recording: str, steps: list[str] | None = None, base: str = "auto", ppk_mode: str = "all",
+                      obs_source: str = "auto", reslice: bool = True, log: Log | None = None) -> dict:
+    """VISA ieraksta apstrāde (ieteicamā secība: vispirms PPK visam ierakstam, tad braucieni tiek izgriezti).
+
+    Pēc tam visi braucieni, kuru rezultāti nāk no vecāka, tiek izgriezti no jauna (trip_data.reslice_all)."""
+    from . import trip_data
+    from .paths import session_dir
+    session = session_dir(recording)
+    steps = steps or ["csv", "rinex", "observation_single", "ppk"]
+    for s in steps:
+        if s not in STEPS:
+            raise ValueError(f"Nezināms solis: {s}")
+    results, ok, done = [], True, []
+    for step in steps:
+        step_ok = True
+        for cmd in commands_for(step, session, base, ppk_mode, obs_source):
+            res = _run(cmd, log)
+            res["step"] = step
+            results.append(res)
+            step_ok = step_ok and res["returncode"] == 0
+        if step_ok:
+            done.append(step)
+        else:
+            ok = False
+            if step != "ppk":
+                break
+    out = {"ok": ok, "recording": recording, "done": done, "results": results,
+           "ppk_quality": trip_data.parent_quality(recording)}
+    if reslice:
+        sliced = trip_data.reslice_all(recording)
+        out["resliced"] = [s["trip"] for s in sliced]
+        if log:
+            log(f"Braucieni atjaunoti no visa ieraksta: {len(sliced)}")
+    return out
 
 
 def rinex_files(trip_id: str) -> list[Path]:

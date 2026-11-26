@@ -26,6 +26,7 @@ import datetime as dt
 import os
 import struct
 import sys
+import zlib
 from collections import Counter, defaultdict
 from pathlib import Path
 from typing import Dict, Iterable, Iterator, List, Optional
@@ -85,6 +86,11 @@ def decode_str4(raw: bytes) -> str:
     return raw.decode("ascii", errors="replace").rstrip("\x00").strip()
 
 
+def frame_crc32(data: bytes) -> int:
+    """Unicore/NovAtel CRC-32 (reflected 0xEDB88320, initial value 0, no final XOR) over header + payload."""
+    return zlib.crc32(data, 0xFFFFFFFF) ^ 0xFFFFFFFF
+
+
 def iter_n4_frames(blob: bytes) -> Iterator[dict]:
     i = 0
     n = len(blob)
@@ -113,6 +119,10 @@ def iter_n4_frames(blob: bytes) -> Iterator[dict]:
 
             payload = blob[i + HEADER_LEN:i + HEADER_LEN + message_len]
             crc32 = struct.unpack_from("<I", blob, i + HEADER_LEN + message_len)[0]
+            if frame_crc32(blob[i:i + HEADER_LEN + message_len]) != crc32:
+                # corrupted frame (SD write error) or a false sync match: resync byte by byte
+                i += 1
+                continue
 
             yield {
                 "file_offset": i,

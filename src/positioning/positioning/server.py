@@ -11,7 +11,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-from . import fusion, imu_sync, jobs, pipeline, recordings, splitter, store, tracks, video, workspace
+from . import detect, fusion, imu_sync, jobs, pipeline, recordings, splitter, store, trip_data, tracks, video, workspace
 from .paths import OUT_DIR, session_dir
 
 from viewer_server import ViewerHandler  # esošais viewer (statiskas lapas + vecie /api/*)
@@ -63,7 +63,10 @@ def get_routes(path: str, q: dict):
     if m := re.fullmatch(rf"/api/recordings/{ID}/overview", path):
         return {"ok": True, **recordings.overview(m[1], float(q.get("step_s", ["1"])[0]))}
     if m := re.fullmatch(rf"/api/recordings/{ID}/trips", path):
-        return {"ok": True, "trips": store.list_trips(m[1])}
+        trips = store.list_trips(m[1])
+        return {"ok": True, "trips": [{**t, "stale": trip_data.stale(t), "origin": trip_data.origin_mode(t)} for t in trips]}
+    if m := re.fullmatch(rf"/api/recordings/{ID}/ppk-quality", path):
+        return {"ok": True, "quality": trip_data.parent_quality(m[1]), "available": trip_data.available(m[1])}
     if m := re.fullmatch(rf"/api/recordings/{ID}/xdk", path):
         return {"ok": True, **imu_sync.parent_links(m[1])}
     if m := re.fullmatch(rf"/api/trips/{ID}", path):
@@ -97,8 +100,22 @@ def get_routes(path: str, q: dict):
 # ---- POST ------------------------------------------------------------------------------------------------------
 def post_routes(path: str, b: dict, method: str = "POST"):
     if path == "/api/trips":
-        trip = splitter.split(b["recording"], b["start_utc"], b["end_utc"], b.get("name", ""))
+        trip = splitter.split(b["recording"], b["start_utc"], b["end_utc"], b.get("name", ""),
+                              from_parent=bool(b.get("from_parent", True)))
         return {"ok": True, "trip": trip}
+    if m := re.fullmatch(rf"/api/recordings/{ID}/detect", path):
+        return {"ok": True, **detect.detect(m[1], b.get("params") or {})}
+    if m := re.fullmatch(rf"/api/recordings/{ID}/trips/batch", path):
+        return {"ok": True, "trips": detect.create(m[1], b.get("windows") or [], bool(b.get("from_parent", True)))}
+    if m := re.fullmatch(rf"/api/recordings/{ID}/process", path):
+        rec = m[1]
+        session_dir(rec)
+        job = jobs.submit("process-recording", lambda log: pipeline.process_recording(
+            rec, b.get("steps"), b.get("base", "auto"), b.get("ppk_mode", "all"), b.get("obs_source", "auto"),
+            bool(b.get("reslice", True)), log), recording=rec)
+        return {"ok": True, "job": {k: v for k, v in job.items() if k != "log"}}
+    if m := re.fullmatch(rf"/api/trips/{ID}/from-parent", path):
+        return {"ok": True, **trip_data.import_from_parent(m[1])}
     if m := re.fullmatch(rf"/api/recordings/{ID}/video", path):
         keys = ("start_utc", "video_t", "utc", "lat", "lon", "shift_s", "track")
         return {"ok": True, "video": video.set_rec_video(m[1], b.get("file", ""), **{k: b[k] for k in keys if k in b})}
@@ -118,8 +135,11 @@ def post_routes(path: str, b: dict, method: str = "POST"):
             if b.get("delete_files", True):
                 splitter.delete_trip_session(session.name)
             return {"ok": True, "removed": tid}
+        if "start_utc" in b or "end_utc" in b:  # loga maiņa: izgriež no jauna (PPK netiek pārrēķināts)
+            cur = store.get_trip(tid)
+            splitter.resize(tid, b.get("start_utc", cur["start_utc"]), b.get("end_utc", cur["end_utc"]))
         changes = {k: b[k] for k in ("name",) if k in b}
-        return {"ok": True, "trip": store.update_trip(tid, **changes)}
+        return {"ok": True, "trip": store.update_trip(tid, **changes) if changes else store.get_trip(tid)}
     if m := re.fullmatch(rf"/api/sessions/{ID}/imu-raw", path):
         sname = m[1]
         session_dir(sname)

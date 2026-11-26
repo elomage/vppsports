@@ -7,6 +7,7 @@
 <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
 <link rel="stylesheet" href="header.css?v=4">
 <link rel="stylesheet" href="alignment.css">
+<link rel="stylesheet" href="presspins.css">
 <link rel="stylesheet" href="recordings.css">
 </head>
 <body>
@@ -32,19 +33,36 @@
     <div class="step" id="secGnss">
       <h2>GNSS dati <small id="recName" class="mono"></small></h2>
       <div id="gnssChips" class="chips"></div>
+      <p class="explain"><b>Secība:</b> vispirms apstrādā <b>visu ierakstu</b> (arī PPK), tad sadali braucienos — braucieni
+        rezultātus izgriež pēc laika. PPK filtram tā ir pieejams viss konteksts (stāvēšana pirms un pēc brauciena), bāzes dati
+        tiek lasīti vienreiz, un brauciena logu var mainīt bez PPK pārrēķināšanas.</p>
       <div class="toolbar">
-        <button id="btnProcess" type="button" class="primary">CSV + RINEX + single</button>
-        <button id="btnPpk" type="button">PPK (bāze automātiski)</button>
+        <button id="btnAll" type="button" class="primary">Apstrādāt visu ierakstu (CSV, RINEX, single, PPK)</button>
+        <button id="btnProcess" type="button">Tikai CSV + RINEX + single</button>
+        <button id="btnPpk" type="button">Tikai PPK (bāze automātiski)</button>
         <span id="procOut" class="mono"></span>
       </div>
+      <div id="ppkQuality" class="chips"></div>
     </div>
 
     <div class="step" id="secTrips">
       <h2>Braucieni <small>sadali garo ierakstu</small></h2>
-      <p class="explain">Klikšķini uz grafika vai kartes laika ass: pirmais klikšķis = sākums, otrais = beigas. Katrs brauciens tiek apstrādāts atsevišķi (savs RINEX/PPK), tāpēc satelīti uztverami labāk.</p>
+      <p class="explain"><b>Automātiski:</b> braucienus atrod pēc kustības (uztvērēja ātrums) un SYNC pogas spiedieniem —
+        pogu spiež pirms brauciena un pēc apstāšanās, tāpēc spiedienu grupa ir brauciena robeža. <b>Ar roku:</b> klikšķini uz
+        grafika vai kartes: pirmais klikšķis = sākums, otrais = beigas.</p>
+      <div class="toolbar"><button id="btnDetect" type="button" class="primary">Atrast braucienus automātiski</button>
+        <label class="field inline"><input id="detUp" type="checkbox"> rādīt arī kustību uz augšu / transportu</label>
+        <span id="detMsg"></span></div>
+      <div id="detBox" hidden>
+        <table class="cfg det"><thead><tr><th></th><th>Sākums</th><th>Beigas</th><th>ilgums</th><th>kustība</th><th>maks. km/h</th>
+          <th>attālums</th><th>Δh</th><th>robeža</th><th>piezīmes</th></tr></thead><tbody id="detRows"></tbody></table>
+        <div class="toolbar"><button id="btnDetCreate" type="button" class="primary">Izveidot atzīmētos</button>
+          <button id="btnDetHide" type="button">Aizvērt</button></div>
+      </div>
       <div class="mapwrap"><div id="map"></div></div>
       <svg id="timeline" viewBox="0 0 1000 110" preserveAspectRatio="none" aria-label="Ātrums un satelīti laikā"></svg>
-      <div class="legendline"><i style="background:#087e86"></i> ātrums &nbsp; <i style="background:#db8835"></i> satelīti &nbsp; <i style="background:#9fb3c0"></i> esošie braucieni</div>
+      <div class="legendline"><i style="background:#087e86"></i> ātrums &nbsp; <i style="background:#db8835"></i> satelīti &nbsp; <i style="background:#9fb3c0"></i> esošie braucieni &nbsp; <i style="background:#16a34a"></i> atrastie &nbsp; <label class="field inline press-toggle"><input id="showPress" type="checkbox" checked><span class="press-dot"></span> SYNC pogas spiedieni</label>
+        <small id="pressInfo" class="help"></small></div>
       <div class="fields">
         <label class="field">Sākums (UTC)<input id="tStart" type="text" placeholder="2026-11-03T23:10:00Z"></label>
         <label class="field">Beigas (UTC)<input id="tEnd" type="text" placeholder="2026-11-03T23:11:50Z"></label>
@@ -88,6 +106,7 @@
 </main>
 <script src="header.js?v=4"></script>
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script src="presspins.js"></script>
 <script src="recordings.js"></script>
 </body>
 </html>

@@ -1,0 +1,17 @@
+/* SYNC pogas spiedieni: numurētas adatas kartē (Ieraksti + Karte) */
+.press-pin{background:none;border:0}
+.press-pin>span{position:absolute;left:1px;top:1px;width:26px;height:26px;border-radius:50% 50% 50% 0;transform:rotate(-45deg);background:#7c3aed;border:2px solid #fff;box-shadow:0 2px 6px rgba(0,0,0,.45);display:flex;align-items:center;justify-content:center;box-sizing:border-box}
+.press-pin>span>b{transform:rotate(45deg);color:#fff;font:700 12px/1 system-ui,sans-serif}
+.press-pin>span::after{content:"";position:absolute;inset:-7px;border-radius:50%;border:2px solid #7c3aed;opacity:0;animation:pressPulse 2.4s ease-out infinite}
+.press-pin.unpaired>span{background:#a78bfa}
+.press-pin:hover>span{background:#5b21b6}
+@keyframes pressPulse{0%{opacity:.7;transform:scale(.6)}100%{opacity:0;transform:scale(1.5)}}
+@media(prefers-reduced-motion:reduce){.press-pin>span::after{animation:none}}
+.press-pin.multi>span>b{font-size:10px;letter-spacing:-.5px}
+/* maza adata: viens spiediens (#seq) */
+.press-pin.sm>span{width:18px;height:18px;border-width:1.5px;background:#8b5cf6;box-shadow:0 1px 4px rgba(0,0,0,.45)}
+.press-pin.sm>span>b{font-size:9.5px}
+.press-pin.sm>span::after{display:none}
+.press-pin.sm.multi>span>b{font-size:8px;letter-spacing:-.6px}
+.press-pin.sm.unpaired>span{background:#c4b5fd}
+.press-pin.sm.unpaired>span>b{color:#3b0764}

@@ -171,11 +171,13 @@ def inventory(rec: str) -> dict:
     videos = [{"name": p.name, "bytes": p.stat().st_size} for p in sorted((sdir / "video").glob("*")) if p.is_file() and p.suffix.lower() in VIDEO_EXT] \
         if (sdir / "video").is_dir() else []
     tf = sdir / "trips" / "trips.json"
+    from . import trip_data
+    trips = [{**t, "stale": trip_data.stale(t), "origin": trip_data.origin_mode(t)} for t in store.list_trips(rec)]         if tf.is_file() else []
     return {"id": rec, "bin": b.name if b else None, "bin_bytes": b.stat().st_size if b else 0,
             "is_trip": (sdir / "trip.json").is_file(),
-            "gnss": {"csv": (sdir / "csv" / "bestnavxyz.csv").is_file(), "rinex": rinex, "ppk": ppk},
-            "xdk": xdk, "sync": syncs, "video": videos,
-            "trips": store.list_trips(rec) if tf.is_file() else []}
+            "gnss": {"csv": (sdir / "csv" / "bestnavxyz.csv").is_file(), "rinex": rinex, "ppk": ppk,
+                     "ppk_quality": trip_data.parent_quality(rec)},
+            "xdk": xdk, "sync": syncs, "video": videos, "trips": trips}
 
 
 def _num(name: str) -> int | None:

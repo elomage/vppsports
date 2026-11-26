@@ -28,6 +28,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 sys.path.insert(0, str(ROOT / "scripts" / "converting" / "to_csv"))
 
 PAIR_TOLERANCE_S = 0.2  # spacing of two presses must agree this well to be the same press
+PAIR_DRIFT_TOLERANCE = 1e-4  # + 100 ppm of the spacing: the XDK crystal drifts against GNSS time in long recordings
 MIN_VALID_YEAR = 2020  # a receiver without time reports 1980
 
 
@@ -137,7 +138,7 @@ def pair_presses(gnss: list[Press], xdk: list[Press], tolerance_s: float = PAIR_
                 dx = x.t_s - xa.t_s
                 j = min(range(len(gnss)), key=lambda k: abs((gnss[k].t_s - ga.t_s) - dx))
                 err = (gnss[j].t_s - ga.t_s) - dx
-                if abs(err) <= tolerance_s and j not in used:
+                if abs(err) <= tolerance_s + PAIR_DRIFT_TOLERANCE * abs(dx) and j not in used:
                     used.add(j)
                     pairs.append((gnss[j], x, err))
             score = (len(pairs), -sum(abs(p[2]) for p in pairs))

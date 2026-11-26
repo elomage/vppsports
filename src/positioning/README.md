@@ -1,16 +1,17 @@
 # positioning — UM982 GNSS apstrāde + garo ierakstu dalīšana braucienos
 
-Viens garš UM982 ieraksts (`out/<ieraksts>/original/*.BIN`) tiek manuāli sadalīts īsākos **braucienos**.
-Katrs brauciens ir īsta sesijas mape `out/<ieraksts>__tNN/` (BIN izgriezums + pārnestās ephemeris), tāpēc visi `scripts/`
-rīki (CSV, RINEX, RTKLIB PPK, XDK fūzija) strādā tam bez izmaiņām. Pakotne `positioning/` tos orķestrē un piedāvā HTTP API.
-Visa sistēma (iepriekšējais `src/gnss`) tagad ir šajā vienā mapē.
+Viens garš UM982 ieraksts (`out/<ieraksts>/original/*.BIN`) tiek sadalīts īsākos **braucienos** — automātiski (kustība +
+SYNC pogas spiedieni) vai ar roku. Katrs brauciens ir īsta sesijas mape `out/<ieraksts>__tNN/`, tāpēc visi `scripts/` rīki
+(fūzija, karte, salīdzināšana) strādā tam bez izmaiņām. **GNSS rezultāti (CSV, single, PPK) tiek rēķināti vienreiz visam
+ierakstam un braucienam izgriezti pēc laika** (sk. [PPK un griešanas secība](#ppk-un-griešanas-secība)).
+Pakotne `positioning/` to orķestrē un piedāvā HTTP API. Visa sistēma (iepriekšējais `src/gnss`) ir šajā vienā mapē.
 
 Palaišana (`python -m venv .venv`, `pip install -r requirements.txt`):
 
 ```bash
 cd src/positioning
 python -m positioning list
-python -m positioning serve            # http://127.0.0.1:8766
+python -m positioning serve            # http://localhost:8765
 python -m unittest discover -s tests
 ```
 
@@ -41,29 +42,133 @@ Video: ieraksta lapā augšupielādē failu un brauciena kartītē izvēlies to 
 Vecā karte (`index.html`) ir saglabāta, bet vairs nav navigācijā.
 
 ## Darbplūsma
-1. **Pārskats** `GET /api/recordings/<id>/overview` — visa ieraksta trajektorija, ātrums un satelīti pa laiku (izvēlei, kur griezt).
-2. **Dalīšana** `POST /api/trips {recording,start_utc,end_utc,name}` — izgriež BIN pēc paketes laika un katram satelītam
-   pieliek tuvāko ephemeris (headera nedēļa un CRC tiek labots, jo Galileo nedēļu ņem no headera). Pārklāšanās atļauta ar brīdinājumu.
-3. **Apstrāde** `POST /api/trips/<id>/process {steps:[csv,rinex,observation_single,ppk], base:"auto", ppk_mode:"all"}` → darbs (`/api/jobs/<id>`).
-   RINEX lejupielāde: `GET /api/trips/<id>/rinex.zip`.
-4. **IMU sinhronizācija**
-   - Augšupielāde: `POST /api/recordings/upload?name=LOG.BIN` (jauns ieraksts), `POST /api/recordings/<id>/files?name=…[&kind=xdk|sync|video]` (raw ķermenis), `GET/DELETE …/files`; `POST …/link` — XDK piesaiste (pogas sinhronizācija pret **pilno** BIN).
-   - `POST /api/trips/<id>/sync/suggest {xdk}` — pogas un yaw ieteikumi.
-   - `POST /api/trips/<id>/sync {xdk, method}`: `button` | `yaw` | `manual` (`xdk_clock0_utc` vai `shift_s`) | `pairs` (`[{gnss_utc,xdk_t_s}]`).
-     Saglabā absolūtu `xdk_clock0_utc` un izgrieztu XDK brauciena `imu/` mapē.
-5. **Fūzija** `POST /api/trips/<id>/fusion {sources:[…], methods:[…]}` — GNSS avots × Kalman metode (`GET /api/fusion/methods`), rezultāti `out/<brauciens>/fusion/<avots>__<metode>.csv`, metrikas `GET …/fusion`.
-6. **Attēlošana/salīdzināšana** `GET /api/trips/<id>/catalog`, `…/tracks?tracks=a,b` (GeoJSON ar `times`), `…/compare?tracks=ref,b,c` (RMS/P95/max pret pirmo).
-7. **Video** `POST /api/trips/<id>/video {path, start_utc | video_t+utc | video_t+lat/lon | shift_s}`;
-   `GET …/video/position?t=<video_s>&track=<id>`, `…/video/tracks` (GeoJSON ar `video_times`), `…/video/stream` (HTTP Range).
 
+```text
+1. viss ieraksts:  BIN -> CSV -> RINEX -> single -> PPK (fixed/float/DGPS)          vienreiz, ar visu kontekstu
+2. braucieni:      kustība (uztvērēja Doppler ātrums) + SYNC pogas grupas -> laika logi   automātiski, var labot
+3. katram braucienam: CSV/single/PPK izgriezti pēc laika (+ PPK kvalitāte logā)     lēti, logu var mainīt
+                      XDK izgriezts pēc pogas laika (lokāls clock0, XDK drifts)
+4. fūzija katram braucienam (GNSS avots × Kalman metode)
+```
+
+| solis | CLI | API |
+|---|---|---|
+| 1. visa ieraksta apstrāde | `python -m positioning process-recording <ieraksts>` | `POST /api/recordings/<id>/process {steps, base:"auto", ppk_mode:"all"}` → darbs |
+| PPK kvalitāte (fix/float %) | — | `GET /api/recordings/<id>/ppk-quality` |
+| 2. braucienu atrašana | `python -m positioning detect <ieraksts> [--create] [--set v_move_mps=3]` | `POST /api/recordings/<id>/detect {params}` |
+| izveide no kandidātiem | `detect --create` | `POST /api/recordings/<id>/trips/batch {windows:[{start_utc,end_utc,name}]}` |
+| izveide ar roku | `python -m positioning split <ieraksts> <sākums> <beigas>` | `POST /api/trips {recording,start_utc,end_utc,name}` |
+| loga maiņa | `python -m positioning resize <brauciens> <sākums> <beigas>` | `PATCH /api/trips/<id> {start_utc,end_utc}` |
+| izgriezt no jauna | `python -m positioning reslice <brauciens vai ieraksts>` | `POST /api/trips/<id>/from-parent` |
+| 3. IMU sinhronizācija | `python -m positioning sync <brauciens> LOG_005.CSV --method button` | `POST /api/trips/<id>/sync {xdk, method}` |
+| 4. fūzija | `python -m positioning fuse <brauciens>` | `POST /api/trips/<id>/fusion {sources, methods}` |
+
+Lapa **Ieraksti** (`/recordings.html`): "Apstrādāt visu ierakstu" → "Atrast braucienus automātiski" (tabula ar kandidātiem,
+laikus var labot, atzīmē un "Izveidot atzīmētos"; laika joslā zaļie rāmji = atrastie, violetās līnijas = pogas) → brauciena
+kartītē sinhronizācija un fūzija. Brauciena kartīte rāda, no kurienes ir GNSS dati, PPK fix/float % šajā logā un vai visa
+ieraksta rezultāti kopš izgriešanas ir mainījušies ("Atjaunot no ieraksta"). Pēc visa ieraksta (pār)apstrādes braucieni tiek
+atjaunoti automātiski.
+
+**Braucienu atrašana** (`positioning/detect.py`). Kustība = uztvērēja ātrums > `v_move_mps` (2 m/s); apstāšanās īsāka par
+`merge_gap_s` (20 s) braucienu nepārtrauc; braucienam jābūt ≥ `min_moving_s` (15 s), ≥ `min_distance_m` (50 m) un ar
+98. procentiles ātrumu ≥ `min_peak_mps` (4 m/s), tāpēc viens Doppler izlēciens nav brauciens. **Pogu spiež pirms brauciena un pēc
+apstāšanās** (2026-11-03 LOG00005: 23:13:01 un 23:19:14), tāpēc spiedienu grupa (`press_gap_s` 15 s) `press_reach_s` (180 s)
+attālumā no kustības ir brauciena robeža (± 2 s); ja pogas nav — kustība ± 10 s. Katram kandidātam ir Δh un virziens
+(`down`/`up`/`flat`): kamaniņu brauciens ir lejup, transports atpakaļ — augšup (pēc noklusējuma paslēpts). Pogu pāri bez
+kustības (sinhronizācijas tests, LOG00004) tiek piedāvāti tikai ar `include_static`. Pārklājošiem kandidātiem robeža ir
+pa vidu starp kustībām.
+
+**IMU sinhronizācija braucienam.** Pogas sasaiste tiek rēķināta pret vecāka **pilno** BIN (`rx_bytes` attiecas uz to), bet
+braucienam clock0 tiek ņemts lokāli (`imu_sync.local_clock0`): ja pogu pāri aptver ≥ 10 min, clock0(t) tiek aproksimēts
+lineāri (XDK kristāla drifts, ~20–50 ppm → 70–180 ms stundā) un ņemts brauciena vidū; citādi — tuvāko pāru mediāna.
+`sync_button.pair_presses` pieļauj spiedienu atstarpju kļūdu 0.2 s + 100 ppm no atstarpes, lai garā ierakstā tālie
+spiedieni joprojām sapārotos. Mainot brauciena logu, XDK tiek izgriezts no jauna ar to pašu (pogai — pārrēķināto) clock0.
+
+Pārējais API: pārskats `GET /api/recordings/<id>/overview`; RINEX `GET /api/trips/<id>/rinex.zip` (brauciena BIN izgriezums
+paliek, tāpēc rezerves "griezt → PPK" `POST /api/trips/<id>/process {steps:[…]}` joprojām darbojas); augšupielāde
+`POST /api/recordings/upload?name=LOG.BIN`, `POST /api/recordings/<id>/files?name=…[&kind=xdk|sync|video]`, `POST …/link`;
+`POST /api/trips/<id>/sync/suggest {xdk}`; fūzija `GET /api/fusion/methods`, `GET /api/trips/<id>/fusion`;
+`GET /api/trips/<id>/catalog`, `…/tracks?tracks=a,b`, `…/compare?tracks=ref,b,c`; video `POST /api/trips/<id>/video …`,
+`GET …/video/position`, `…/video/tracks`, `…/video/stream`.
 Trajektoriju id: `gnss:bestnav|fixed_ppk|float_ppk|dgps|observation`, `fusion:<avots>__<metode>`.
 Visas atbildes: `{ok:true,…}` vai `{ok:false,error}` (400/500).
 
+## PPK un griešanas secība
+
+**Lēmums: vispirms PPK visam ierakstam, tad griezt, tad sapludināt.** "Griezt → PPK" paliek kā rezerve (brauciena kartītē
+"Atsevišķi: …", CLI `split --separate`).
+
+Kāpēc:
+1. **Konverģence.** Fāzes PPK nesakritības (ambiguities) jāatrisina no nepārtrauktiem datiem. Izgriezts brauciens sāk no
+   nulles, tātad brauciena sākums (starts — svarīgākā daļa) ir float. Visa ieraksta filtrs konverģē stāvēšanas laikā
+   pirms starta un ienes atrisinājumu braucienā; `combined` (uz priekšu + atpakaļ) izmanto arī stāvēšanu pēc finiša.
+2. **Viena bāzes stacija, viens aprēķins.** Bāzes RINEX (JURM: 245 MB dienā) RTKLIB nolasa vienreiz, nevis N reizes.
+3. **Logu var mainīt bez PPK.** Izgriešana ir lēta, tāpēc brauciena robežas var precizēt (vai atrast automātiski no jauna)
+   bez pārrēķina; IMU pogas sinhronizācija jau tāpat tiek rēķināta pret pilno BIN.
+4. **Kvalitāte redzama katram braucienam.** No `.pos` Q vērtībām tiek saskaitīts fix/float % tieši brauciena logā
+   (`ppk/ppk_quality.json`), un brīdinājums, ja fix < 50 %.
+
+**Mērījums (2026-11-17, JURM bāze, ~9 km).** Skripts salīdzināja abas secības ar `forward` un `combined` filtru.
+
+*LOG00043 (2026-05-19): ~6 min stāv, tad kustas* — tieši kamaniņu situācija (gaida startā). Brauciena logs 17:33:55–17:35:05;
+pirmās 10 s rover vēl stāv, tāpēc patiesā pozīcija ir zināma (5 min statiskā vidējā, izkliede ~1 cm). 3D kļūda brauciena
+sākumā (mediāna pirmajās 10 s):
+
+| secība | filtrs | L1+L2+L5 | tikai L1 |
+|---|---|---|---|
+| **PPK visam ierakstam → griezt** | forward | **0.19 m** | **0.30 m** |
+| **PPK visam ierakstam → griezt** | combined | **0.15–0.17 m** | **0.26 m** |
+| griezt → PPK | forward | 1.9–2.3 m | 1.8 m (max 3.2) |
+| griezt → PPK | combined | 0.8 m | 1.2 m |
+
+Izgrieztā brauciena (L1, forward) 5 "fix" epohas no visa ieraksta risinājuma atšķīrās par ~4.9 m — kļūdaini fix pēc
+aukstā starta.
+
+*LOG00040 (2026-05-19, 7 min braukšana, tikai ~10 s stāvēšanas)*: 3 logi pa 75–90 s. Bez stāvēšanas nevienai secībai
+nav, ar ko konverģēt: abas dod 0–40 % "fix" un savā starpā atšķiras par 1.5–3.5 m (izgrieztā loga ātrie "fix" pēc 1–2 s
+ar pilno nesakrīt, t.i. ir aizdomīgi). `combined` visam ierakstam fix % palielināja 0.8 → 7.1 % (L1).
+
+Tāpēc `config/rtklib_ppk_fixed.conf` un `rtklib_ppk_float.conf` tagad ir `pos1-soltype=combined` (bija `forward`).
+
+### Kāpēc PPK reti iegūst fix (diagnoze 2026-11-17)
+
+`solution.csv` ("fixed") failos pārsvarā ir float (LOG00040: 99 % Q=2; LOG00043: 0 % fix pat 5 min stāvot). Pārbaudīts:
+
+| hipotēze | tests | rezultāts |
+|---|---|---|
+| konverteris bojā fāzi | LOG00013 ar pašreizējo konverteri | RINEX baitu līmenī = 2026-05-20 versija, kas deva 51 % fix → **nav regresijas** |
+| fāzes zīme / lēcieni / LLI | code-minus-carrier, GF lēcieni, LLI skaits | zīme pareiza, lēcienu nav, LLI 1 no ~11 000 |
+| OBSVMCMPB sliktāks par RANGE | tas pats LOG00040 BIN abos avotos | fāzes troksnis vienāds (6–16 mm) |
+| konstelācija / GLONASS IFB / frekvences | tikai GPS, GPS+GAL, GPS+BDS, GLO AR on/off, L1, L1+L2(+L5) | ratio 1.0–1.4 visur |
+| 20 Hz rover pret 1 Hz bāzi | `-ti 1`, `misc-timeinterp` | nemainās |
+| jonosfēra 9 km bāzes līnijā | `ionoopt=est-stec` (+`est-ztd`) | nemainās |
+| svari | `errphase` 8 mm, `eratio` 300/1000, fix-and-hold | GPS L1 ≤ 9 % fix |
+| bāzes antenas augstums (`DELTA H 37.428`) | PPK augstums pret uztvērēja SPP | 30.3 m pret 27.8 m → bāzes koordinātas der |
+
+**Cēlonis ir rover datu kvalitāte, nevis kods.** Stāvot (LOG00043) rover:
+- kods (C − λL izkliede): 0.3–2 m L1, 1.5–4 m L2, bāzei 0.1–0.4 m;
+- fāze (ģeometrijas brīvā kombinācija, 1 s solis): 3–13 mm, bāzei 0.5–1 mm;
+- platjoslas ambiguities divās 2.5 min pusēs atšķiras par 0.3–1.7 cikliem — koda multipath nevidējas pat minūtēs.
+
+Tas atbilst antenai bez zemes plaknes vai spēcīgai atstarojumu videi (automašīna, ēkas). Daži ieraksti fiksējas
+(LOG00013 51 %, LOG00041 22 %, garākās fix sērijas 600–830 epohu), tātad ar labākiem apstākļiem ķēde strādā.
+
+**Kas mainīts kodā:** `gnss_to_csv.convert_pos_to_csv` tagad saglabā RTKLIB Q kolonnās `q` un `position_type`
+(fix → `NARROW_INT` 0.05 m, float → `NARROW_FLOAT` 0.3 m, dgps → `PSRDIFF` 0.8 m, single → `SINGLE` 2.5 m), un fūzija
+(`sigma_for`) σ ņem katrai epohai. Agrāk "fixed" PPK saņēma 0.05 m visām epohām (LOG00043: 8117 no 8150 bija float).
+Esošajiem ierakstiem tas sāk darboties pēc PPK pārrēķina ("Apstrādāt visu ierakstu").
+
+**Ko darīt aparatūrā/mērījumos**, lai fix būtu biežāk: ģeodēziska vai vismaz zemes plaknes antena rover; antena pēc
+iespējas tālāk no metāla un ķermeņa; ≥ 2–5 min stāvēšana atklātā vietā pirms starta (filtrs visa ieraksta PPK to izmanto);
+tuvāka bāze (savs UM982 uz zināma punkta trases tuvumā) — Siguldas trase no JURM ir ~65 km, kas ar šādiem datiem fix nedos.
+
 ## Ierobežojumi
 - GPS→UTC 18 s (kā visā projektā; `BinIndex` ņem N4 headera leap, ja derīgs).
-- PPK vajag RTKLIB (`.env`) un bāzes RINEX; bez tā `ppk` solis neizdodas, bet pārējie darbojas.
-- Pogas sinhronizāciju nevar pārrēķināt uz brauciena BIN (rx_bytes attiecas uz pilno failu) — tāpēc glabājam absolūto laiku.
-- Brauciena laika logu nevar mainīt — dzēs (`DELETE /api/trips/<id>`) un izveido no jauna.
+- PPK vajag RTKLIB (`.env`) un bāzes RINEX, kas pārklāj ieraksta laiku; bez tā `ppk` solis neizdodas, bet pārējie darbojas.
+- Izgrieztie rezultāti ir precīzi brauciena logā (bez rezerves); filtra iesildīšanai logā jāiekļauj stāvēšana pirms starta
+  (pogas robeža to dod automātiski).
+- `observation + ekf_*` fūzija ir nestabila (trokšņaina single līkne, zems `forward_axis_r2`) — tas bija arī pirms
+  braucienu sistēmas (LOG00005 visam ierakstam: 19 m RMS pret uztvērēju).
 
 ---
 
@@ -845,6 +950,7 @@ Zemas `--auto-align` pārliecības gadījumā rezultāts jāpārbauda pret zinā
 | `scripts/ImuBinToCSV.py` | atsevišķi dekodē IMU BIN uz CSV tekstu |
 | `scripts/viewer_server.py` | palaiž lokālo saskarni un API |
 | `scripts/process_recording_all.py` | izpilda galveno pilno darba plūsmu |
+| `scripts/simulate_interference.py` | izveido sintētiski traucētas ieraksta kopijas (5 līmeņi) |
 
 Piemērs BIN ziņojumu filtrēšanai:
 
@@ -853,6 +959,34 @@ python scripts/converting/filter_recording_messages.py <ieraksts> `
   --output-name <jauns-ieraksts> `
   --remove-ids 138,139
 ```
+
+### Sintētiski traucēti ieraksti (`scripts/simulate_interference.py`)
+
+Izveido ieraksta kopijas, it kā GNSS signālu būtu traucējis jammer. Traucējumi tiek ierakstīti pašā BIN failā, tāpēc
+CSV, RINEX, single un fūzija tiek pārrēķināti no traucētajiem datiem. IMU/XDK, XDK SYNC un video paliek nemainīti.
+Zaudētie novērojumi BIN failu saīsina, tāpēc GNSS `SYNCnnnnn.CSV` pogu `rx_bytes` tiek pārrēķināti uz jaunajām baitu
+pozīcijām (kā īsts traucēts uztvērējs sūtītu mazāk baitu). Citādi pogu laiki un līdz ar to XDK laika līnija nobīdītos;
+skripts pēc katras kopijas pārbauda, ka pogu sinhronizācija sakrīt ar oriģinālu (`[OK] button sync ... +0.0 ms`).
+
+```powershell
+python scripts/simulate_interference.py 20261103_231217Z_LOG00005 --process            # visi 5 līmeņi
+python scripts/simulate_interference.py 20261103_231217Z_LOG00005 --levels 4 --force   # pārraksta vienu
+```
+
+| Līmenis | Epizodes | Ilgums | Max C/N0 kritums | Fons |
+|---|---|---|---|---|
+| `1_viegls` | 1 | 20 s | 8 dB | 0 dB |
+| `2_merens` | 2 | 30 s | 15 dB | 0 dB |
+| `3_videjs` | 3 | 40 s | 21 dB | 1 dB |
+| `4_stiprs` | 3 | 60 s | 28 dB | 3 dB |
+| `5_loti_stiprs` | 4 | 75 s | 36 dB | 5 dB |
+
+Epizodes ir izkārtotas brauciena laikā (BESTNAV ātrums > 2 m/s). Signāls zūd zem 25 dB-Hz (atgūst virs 28 dB-Hz), fāze
+zūd zem 30 dB-Hz (lock laiks sākas no jauna = cycle slip), koda troksnis aug kā 1/√(C/N0). Ja paliek mazāk par 5
+satelītiem, BESTNAV/BESTNAVXYZ ir `INSUFFICIENT_OBS`/`NONE`, citādi tiem pieliek Gauss-Markov kļūdu, un UNIHEADING
+kļūst nederīgs. Katrā kopijā `interference/interference.json` (parametri, epizodes, statistika) un
+`interference/truth.csv` (10 Hz: kritums dB, satelīti, ieliktā kļūda), lai metožu rezultātus var salīdzināt ar zināmo
+traucējumu. Ieraksti ir **sintētiski**, nav reāli izmērīti.
 
 ## Konfigurācija
 

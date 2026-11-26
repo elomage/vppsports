@@ -60,29 +60,13 @@ def plan(idx: BinIndex, buf: bytes, start: float, end: float) -> dict:
     return {"inside": [int(i) for i in inside], "carry": carry}
 
 
-def split(parent: str, start, end, name: str = "") -> dict:
-    """Izveido jaunu brauciena sesiju. Atgriež brauciena ierakstu (dict), kas saglabāts trips.json."""
-    start_s, end_s = store.parse_utc(start), store.parse_utc(end)
-    if end_s <= start_s:
-        raise ValueError("Beigu laikam jābūt vēlākam par sākuma laiku.")
-    pdir = session_dir(parent)
-    src = parent_bin(pdir)
-    idx = get_index(parent)
-    buf = src.read_bytes()
+def _cut(idx: BinIndex, buf: bytes, src: Path, sdir: Path, start_s: float, end_s: float) -> dict:
+    """Ieraksta BIN izgriezumu (loga paketes + pārnestās ephemeris) brauciena original/ mapē."""
     chosen = plan(idx, buf, start_s, end_s)
     inside, carry = chosen["inside"], chosen["carry"]
-
     first = idx.utc[inside[0]]
     first_gps = first + idx.leap - GPS_EPOCH_UNIX
     week, tow_ms = int(first_gps // WEEK_S), int(round((first_gps % WEEK_S) * 1000))
-
-    trips = store.list_trips(parent)
-    trip_id = store.next_id(parent, trips)
-    sdir = OUT_DIR / trip_id
-    sdir.mkdir(parents=True)
-    for sub in SUBDIRS:
-        (sdir / sub).mkdir(exist_ok=True)
-
     out = bytearray()
     for i in carry:  # ephemeris ar derīgu headera laiku (Galileo nedēļu ņem no headera)
         p, t, h = int(idx.pos[i]), int(idx.total[i]), int(idx.hlen[i])
@@ -90,8 +74,9 @@ def split(parent: str, start, end, name: str = "") -> dict:
     for i in inside:
         p, t = int(idx.pos[i]), int(idx.total[i])
         out += buf[p:p + t]
+    for sub in SUBDIRS:
+        (sdir / sub).mkdir(parents=True, exist_ok=True)
     (sdir / "original" / src.name).write_bytes(bytes(out))
-
     msgs = [int(m) for m in idx.msg[inside]]
     warnings = []
     for mid, label in ((106, "GPS"), (107, "GLONASS"), (108, "BDS"), (109, "Galileo")):
@@ -99,21 +84,90 @@ def split(parent: str, start, end, name: str = "") -> dict:
         n_carry = sum(1 for i in carry if int(idx.msg[i]) == mid)
         if n_in + n_carry == 0:
             warnings.append(f"Nav {label} ephemeris (ID {mid}) — RINEX NAV šai konstelācijai būs tukšs.")
+    return {"start_utc": store.iso(start_s), "end_utc": store.iso(end_s),
+            "actual_start_utc": store.iso(float(idx.utc[inside[0]])), "actual_end_utc": store.iso(float(idx.utc[inside[-1]])),
+            "packets": len(inside), "ephemeris_carried": len(carry), "warnings": warnings}
+
+
+def _overlap_warnings(trips: list[dict], start_s: float, end_s: float, skip: str = "") -> list[str]:
+    out = []
+    for other in trips:
+        if other["id"] == skip:
+            continue
+        o0, o1 = store.parse_utc(other["start_utc"]), store.parse_utc(other["end_utc"])
+        if start_s < o1 and end_s > o0:
+            out.append(f"Pārklājas ar {other['id']}.")
+    return out
+
+
+def _window(start, end) -> tuple[float, float]:
+    start_s, end_s = store.parse_utc(start), store.parse_utc(end)
+    if end_s <= start_s:
+        raise ValueError("Beigu laikam jābūt vēlākam par sākuma laiku.")
+    return start_s, end_s
+
+
+def split(parent: str, start, end, name: str = "", from_parent: bool = True) -> dict:
+    """Izveido jaunu brauciena sesiju. Atgriež brauciena ierakstu (dict), kas saglabāts trips.json.
+
+    from_parent: GNSS rezultātus (CSV, single, PPK) izgriež no visa ieraksta apstrādes (ieteicams; PPK tiek rēķināts
+    vienreiz ar visu ieraksta kontekstu). Ja vecākam rezultātu vēl nav, brauciens tos saņems pēc vecāka apstrādes.
+    """
+    from . import trip_data
+    start_s, end_s = _window(start, end)
+    pdir = session_dir(parent)
+    src = parent_bin(pdir)
+    idx = get_index(parent)
+    buf = src.read_bytes()
+    plan(idx, buf, start_s, end_s)  # pārbauda logu pirms mapes izveides
+
+    trips = store.list_trips(parent)
+    trip_id = store.next_id(parent, trips)
+    sdir = OUT_DIR / trip_id
+    sdir.mkdir(parents=True)
+    cut = _cut(idx, buf, src, sdir, start_s, end_s)
+    cut["warnings"] += _overlap_warnings(trips, start_s, end_s)
     trip = {
         "id": trip_id, "parent": parent, "session": trip_id,
         "name": name or f"Brauciens {trip_id.rsplit('__t', 1)[1]}",
-        "start_utc": store.iso(start_s), "end_utc": store.iso(end_s),
-        "actual_start_utc": store.iso(float(idx.utc[inside[0]])), "actual_end_utc": store.iso(float(idx.utc[inside[-1]])),
-        "created": store.now(), "packets": len(inside), "ephemeris_carried": len(carry),
-        "warnings": warnings, "status": {"split": store.now()}, "sync": None, "video": None,
+        **cut, "created": store.now(), "status": {"split": store.now()}, "sync": None, "video": None,
+        "results_origin": {"mode": "parent" if from_parent else "trip"},
     }
-    for other in trips:  # pārklāšanās brīdinājums
-        o0, o1 = store.parse_utc(other["start_utc"]), store.parse_utc(other["end_utc"])
-        if start_s < o1 and end_s > o0:
-            warnings.append(f"Pārklājas ar {other['id']}.")
     (sdir / "trip.json").write_text(json.dumps(trip, indent=2, ensure_ascii=False), encoding="utf-8")
     store.add_trip(parent, trip)
-    return trip
+    if from_parent:
+        trip_data.import_from_parent(trip_id)
+    return store.get_trip(trip_id)
+
+
+def resize(trip_id: str, start, end) -> dict:
+    """Maina brauciena logu tajā pašā mapē: no jauna izgriež BIN un GNSS rezultātus, XDK pēc tā paša pogas laika.
+    Fūzijas rezultāti tiek dzēsti (tie attiecas uz veco logu)."""
+    from . import imu_sync, trip_data
+    trip = store.get_trip(trip_id)
+    parent = trip["parent"]
+    start_s, end_s = _window(start, end)
+    pdir = session_dir(parent)
+    src = parent_bin(pdir)
+    idx = get_index(parent)
+    buf = src.read_bytes()
+    plan(idx, buf, start_s, end_s)
+    sdir = OUT_DIR / trip["session"]
+    for sub in ("original", "csv", "rinex", "ppk", "fusion", "other"):
+        if (sdir / sub).is_dir():
+            shutil.rmtree(sdir / sub)
+    cut = _cut(idx, buf, src, sdir, start_s, end_s)
+    cut["warnings"] += _overlap_warnings(store.list_trips(parent), start_s, end_s, skip=trip_id)
+    from_parent = trip_data.origin_mode(trip) == "parent"
+    store.update_trip(trip_id, **cut, status={"split": store.now(), "csv": None, "rinex": None,
+                                              "observation_single": None, "ppk": None, "fusion": None},
+                      ppk_quality=None, slice_warnings=[])
+    (sdir / "trip.json").write_text(json.dumps(store.get_trip(trip_id), indent=2, ensure_ascii=False), encoding="utf-8")
+    if from_parent:
+        trip_data.import_from_parent(trip_id)
+    if trip.get("sync"):
+        imu_sync.retrim(trip_id)
+    return store.get_trip(trip_id)
 
 
 def delete_trip_session(trip_id: str) -> None:

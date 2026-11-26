@@ -32,6 +32,7 @@ function initMap() {
   document.querySelectorAll('input[name=base]').forEach(r => r.onchange = () => {
     Object.values(baseLayers).forEach(l => map.removeLayer(l)); baseLayers[r.value].addTo(map);
   });
+  map.on('zoomend', () => drawPressMarkers());  // adatu apvienošana atkarīga no tālummaiņas
   $('btnFit').onclick = fit;
   $('btnOff').onclick = () => { Object.keys(tracks).forEach(k => setOn(k, false)); refreshAll(); };
 }
@@ -78,6 +79,7 @@ async function loadSession(sid, body, firstTime) {
       fitted.add(sid);
       const rec = cat.tracks.find(t => t.id === 'gnss:bestnav');
       if (rec && sid === body.closest('details').dataset.id) { await setOnBatch(sid, [rec.id], true); renderSession(sid, body, cat); refreshAll(); fit(); }
+      if (sid === body.closest('details').dataset.id) autoPresses(sid, body, cat);  // SYNC adatas uzreiz, ja ierakstam ir spiedieni
     }
   } catch (e) { body.innerHTML = `<p class="hint">${esc(e.message)}</p>`; }
 }
@@ -96,7 +98,7 @@ function renderSession(sid, body, cat) {
   if (cat.can_imu_raw) h += `<button data-act="raw">${cat.tracks.some(t => t.group === 'imu') ? '↻ IMU raw' : 'Aprēķināt IMU raw'}</button>`;
   if (cat.is_trip && cat.can_fuse) h += '<button data-act="fuse">Sapludināt (visi varianti)</button>';
   (cat.videos || []).forEach((v, i) => { h += `<button data-act="video" data-i="${i}" title="${esc(v.name)}${v.linked ? '' : ' (laiks vēl nav precizēts)'}">▶ Video${cat.videos.length > 1 ? ' ' + esc(v.name) : ''}${v.linked ? '' : ' ⚠'}</button>`; });
-  if (cat.xdk) h += `<button data-act="press" title="Rādīt SYNC pogas nospiešanas momentus">${presses[sid]?.on ? '⏱ ✓' : '⏱'} Pogas spiedieni</button>`;
+  if (cat.xdk || presses[sid]?.data?.gnss?.length) h += `<button data-act="press" title="Rādīt SYNC pogas nospiešanas momentus">${presses[sid]?.on ? '⏱ ✓' : '⏱'} Pogas spiedieni</button>`;
   if (!cat.xdk) h += `<a href="recordings.html?rec=${encodeURIComponent(sid.split('__t')[0])}">+ pievienot IMU</a>`;
   h += '</div>';
   for (const [g, title] of GROUPS) {
@@ -191,7 +193,7 @@ function styleTrack(sid, id, patch) {
 function refreshAll() {
   document.querySelectorAll('details.rec').forEach(badge);
   setupTime();
-  Object.keys(presses).forEach(drawPressMarkers);
+  drawPressMarkers();
 }
 
 /* ---------------- laiks: slīdnis, atskaņošana, rādījumi ---------------- */
@@ -324,16 +326,16 @@ $('speed').addEventListener('change', applyRate);
 
 
 /* ---------------- SYNC pogas spiedieni: atzīmes uz slīdņa, kartē un saraksts ---------------- */
-const presses = {};   // sid -> {on, data, markers[]}
+const presses = {};   // sid -> {on, data}
 const fmtT = u => new Date(u * 1000).toISOString().slice(11, 23);
 async function togglePresses(sid, body, cat) {
-  const st = presses[sid] ||= { on: false, markers: [] };
-  if (st.on) { st.on = false; clearPressMarkers(sid); renderSession(sid, body, cat); drawTicks(); return; }
+  const st = presses[sid] ||= { on: false, layer: null };
+  if (st.on) { st.on = false; drawPressMarkers(); renderSession(sid, body, cat); drawTicks(); return; }
   try {
     msg('Ielādē pogu spiedienus…');
     st.data = await api(`/api/sessions/${encodeURIComponent(sid)}/presses`);
     st.on = true; msg(st.data.notes?.[0] || '');
-    renderSession(sid, body, cat); drawTicks(); drawPressMarkers(sid);
+    renderSession(sid, body, cat); drawTicks(); drawPressMarkers();
   } catch (e) { msg(e.message, true); }
 }
 function allPresses() {
@@ -356,19 +358,35 @@ function drawTicks() {
     box.appendChild(el);
   });
 }
-function clearPressMarkers(sid) { (presses[sid]?.markers || []).forEach(m => map.removeLayer(m)); if (presses[sid]) presses[sid].markers = []; }
-function drawPressMarkers(sid) {  // atzīmes uz pirmās ieslēgtās līnijas (kur bija sensors spiediena brīdī)
-  clearPressMarkers(sid);
-  const st = presses[sid]; if (!st?.on) return;
-  const ref = Object.values(tracks).find(t => t.on && t.t.length);
-  if (!ref) return;
-  [['g', st.data.gnss], ['x', st.data.xdk]].forEach(([side, list]) => list.forEach(p => {
-    const q = interp(ref, p.utc * 1000); if (!q) return;
-    const m = L.marker(q.ll, { icon: L.divIcon({ className: 'pressmark ' + side, html: p.seq, iconSize: [16, 16] }), zIndexOffset: 800 })
-      .bindTooltip(`${side === 'g' ? 'GNSS' : 'XDK'} spiediens #${p.seq} · ${fmtT(p.utc)} UTC`).addTo(map);
-    m.on('click', () => showAt(p.utc * 1000));
-    st.markers.push(m);
-  }));
+async function autoPresses(sid, body, cat) {  // klusā ielāde: ieslēdz, ja ir vismaz viens spiediens
+  if (presses[sid]) return;
+  try {
+    const data = await api(`/api/sessions/${encodeURIComponent(sid)}/presses`);
+    if (!data.gnss.length && !data.xdk.length) return;
+    presses[sid] = { on: true, data, layer: null };
+    renderSession(sid, body, cat); drawTicks(); drawPressMarkers();
+  } catch { /* nav SYNC — nekas nav jārāda */ }
+}
+/* numurētas adatas uz KATRAS ieslēgtās šī ieraksta līnijas (Receiver, PPK, Kalman/IMU sapludināšana, IMU) —
+   tur, kur katra līnija rāda sensoru spiediena brīdī. Brauciens un viss ieraksts dala tos pašus spiedienus, tāpēc zīmē vienreiz uz ierakstu. */
+let pressLayers = [];
+const rootOf = sid => sid.split('__')[0];
+function drawPressMarkers() {
+  pressLayers.forEach(l => map.removeLayer(l)); pressLayers = [];
+  const done = new Set();
+  for (const [sid, st] of Object.entries(presses)) {
+    const root = rootOf(sid);
+    if (!st.on || !st.data || done.has(root)) continue;
+    done.add(root);
+    const srcs = Object.values(tracks).filter(t => t.on && t.t.length && rootOf(t.sid) === root)
+      .map(t => ({ posAt: u => interp(t, u * 1000)?.ll || null, color: t.color, label: (t.meta.method_label || t.meta.label) + (t.sid !== root ? ' · ' + t.sid.slice(root.length + 2) : '') }));
+    if (!srcs.length) continue;
+    const side = st.data.gnss.length ? 'gnss' : 'xdk';
+    pressLayers.push(PressPins.layer(map, PressPins.groups(st.data[side]), srcs, {
+      side: side.toUpperCase(), pairs: st.data.pairs || 0, extra: side === 'gnss' ? st.data.xdk : [],
+      onPick: gs => showAt(gs[0].start * 1000), onPickTime: u => showAt(u * 1000),
+    }).addTo(map));
+  }
 }
 function pressPanel(sid) {
   const d = presses[sid].data;
