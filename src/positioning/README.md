@@ -745,7 +745,7 @@ antenas atstarpe (lever arm); XDK magnetometrs un spiediens netiek izmantoti.
 
 Abām ierīcēm (Pico GNSS reģistrētājs un XDK) var pievienot pogu, ko nospiež vienlaikus:
 
-- Pico (`multi_gps/um982_with_sd_sync.cpp`): poga starp **GP14 (kāja 19)** un **GND (kāja 18)**, ieraksts
+- Pico ([`src/gnss/src/um982_sd_logger.cpp`](../gnss/README.md)): poga starp **GP14 (kāja 19)** un **GND (kāja 18)**, ieraksts
   `SYNC00N.CSV`: `SYNC,<time_us>,<seq>,<rx_bytes>` (`rx_bytes` = vieta `LOG0000N.BIN` failā);
 - XDK: `SYNC_00N.CSV`: `SYNC,<t_ms>,<seq>,<rows>`.
 

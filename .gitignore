@@ -33,3 +33,7 @@
 *.exe
 *.out
 *.app
+
+# CMake build directories (Pico firmware)
+cmake-build-*/
+build/
