@@ -43,19 +43,17 @@ func create_mesh(curve: Curve3D, track_data: TrackData):
 			var u2 = float(j + 1) / (s.size() - 1)
 			
 			st.set_uv(Vector2(u1, v1))
-			st.set_uv(Vector2(u1, v2))
-			st.set_uv(Vector2(u2, v1))
-			
 			st.add_vertex(s[j])
+			st.set_uv(Vector2(u1, v2))
 			st.add_vertex(s_next[j])
+			st.set_uv(Vector2(u2, v1))
 			st.add_vertex(s[j + 1])
 			
 			st.set_uv(Vector2(u2, v1))
-			st.set_uv(Vector2(u1, v2))
-			st.set_uv(Vector2(u2, v2))
-			
 			st.add_vertex(s[j + 1])
+			st.set_uv(Vector2(u1, v2))
 			st.add_vertex(s_next[j])
+			st.set_uv(Vector2(u2, v2))
 			st.add_vertex(s_next[j + 1])
 
 	st.index()

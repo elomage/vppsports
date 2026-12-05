@@ -28,11 +28,29 @@ func _ready() -> void:
 		mesh_instance.create_mesh(centerline.curve, track_data)
 		collision_shape.shape = mesh_instance.mesh.create_trimesh_shape()
 		
-		var material = StandardMaterial3D.new()
-		material.albedo_color = Color(0.815, 0.906, 0.973, 1.0)
-		material.roughness = 0.95
-		material.metallic = 0.05
+		var shader = Shader.new()
+		shader.code = """
+		shader_type spatial;
+		uniform vec4 ice_color : source_color = vec4(0.815, 0.906, 0.973, 1.0);
+		uniform vec4 line_color : source_color = vec4(0.25, 0.48, 0.78, 1.0);
+		uniform float track_length = 1000.0;
+		uniform float spacing_m = 2.0;
+		uniform float line_width_m = 0.10;
+
+		void fragment() {
+			float dist_m = UV.y * track_length;
+			float stripe = step(mod(dist_m, spacing_m), line_width_m);
+			// Draw vertical lines only on the left/right side walls (UV.x near 0 or 1)
+			float on_wall = step(UV.x, 0.36) + step(0.64, UV.x);
+			float mask = clamp(on_wall, 0.0, 1.0) * stripe;
+			ALBEDO = mix(ice_color.rgb, line_color.rgb, mask);
+			ROUGHNESS = 0.4;
+		}
+		"""
 		
+		var material = ShaderMaterial.new()
+		material.shader = shader
+		material.set_shader_parameter("track_length", track_data.length)
 		mesh_instance.set_surface_override_material(0, material)
 		
 		# Add surrounding objects along the track.
