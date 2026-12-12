@@ -2,7 +2,7 @@
 /* Karte: katram ierakstam un braucienam savas līnijas, sagrupētas: Receiver / Observation / PPK / Kalman (pa GNSS avotiem) / IMU. */
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-const GROUPS = [['receiver', 'Receiver'], ['observation', 'Observation'], ['ppk', 'PPK'], ['kalman', 'Kalman sapludināšana'], ['imu', 'IMU (XDK) bez GNSS']];
+const GROUPS = [['sled', 'Kamaniņu trase (IMU + fotoelementi)'], ['receiver', 'Receiver'], ['observation', 'Observation'], ['ppk', 'PPK'], ['kalman', 'Kalman sapludināšana'], ['imu', 'IMU (XDK) bez GNSS']];
 const WEIGHT = { receiver: 3, observation: 2.5, ppk: 3, kalman: 2, imu: 2 };
 const prefs = JSON.parse(localStorage.getItem('mapPrefs') || '{}');
 const savePrefs = () => localStorage.setItem('mapPrefs', JSON.stringify(prefs));
@@ -86,7 +86,7 @@ async function loadSession(sid, body, firstTime) {
 function trackRow(sid, t) {
   const key = keyOf(sid, t.id), st = tracks[key];
   const pref = prefs[prefKey(t)] || {};
-  const color = st?.color || pref.color || t.color, weight = st?.weight || pref.weight || WEIGHT[t.group] || 2;
+  const color = st?.color || pref.color || t.color, weight = st?.weight || pref.weight || t.weight || WEIGHT[t.group] || 2;
   const lbl = t.kind === 'fusion' ? (t.method_label || t.label) : t.label;
   return `<div class="trk ${st?.on ? '' : 'off'}" data-key="${esc(key)}" data-id="${esc(t.id)}">
     <input type="checkbox" ${st?.on ? 'checked' : ''} aria-label="Rādīt"><input type="color" value="${color}" aria-label="Krāsa">
@@ -98,7 +98,7 @@ function renderSession(sid, body, cat) {
   if (cat.can_imu_raw) h += `<button data-act="raw">${cat.tracks.some(t => t.group === 'imu') ? '↻ IMU raw' : 'Aprēķināt IMU raw'}</button>`;
   if (cat.is_trip && cat.can_fuse) h += '<button data-act="fuse">Sapludināt (visi varianti)</button>';
   (cat.videos || []).forEach((v, i) => { h += `<button data-act="video" data-i="${i}" title="${esc(v.name)}${v.linked ? '' : ' (laiks vēl nav precizēts)'}">▶ Video${cat.videos.length > 1 ? ' ' + esc(v.name) : ''}${v.linked ? '' : ' ⚠'}</button>`; });
-  if (cat.xdk || presses[sid]?.data?.gnss?.length) h += `<button data-act="press" title="Rādīt SYNC pogas nospiešanas momentus">${presses[sid]?.on ? '⏱ ✓' : '⏱'} Pogas spiedieni</button>`;
+  if (cat.xdk || presses[sid]?.data?.gnss?.length) h += `<button data-act="press" title="Rādīt SYNC pogas nospiešanas momentus">${pressBtn(sid)}</button>`;
   if (!cat.xdk) h += `<a href="recordings.html?rec=${encodeURIComponent(sid.split('__t')[0])}">+ pievienot IMU</a>`;
   h += '</div>';
   for (const [g, title] of GROUPS) {
@@ -116,7 +116,7 @@ function renderSession(sid, body, cat) {
   // notikumi
   body.querySelectorAll('.trk').forEach(row => {
     const key = row.dataset.key, id = row.dataset.id, [cb, col, w] = row.querySelectorAll('input');
-    cb.onchange = async () => { await setOnBatch(sid, [id], cb.checked); syncGroups(body); refreshAll(); if (cb.checked && !tracks[key]?.fitDone) { tracks[key].fitDone = true; if (Object.values(tracks).filter(t => t.on).length === 1) fit(); } };
+    cb.onchange = async () => { await setOnBatch(sid, [id], cb.checked); syncGroups(body); refreshAll(); if (cb.checked && id.startsWith('sled:')) { gotoTrack(key); return; } if (cb.checked && !tracks[key]?.fitDone) { tracks[key].fitDone = true; if (Object.values(tracks).filter(t => t.on).length === 1) fit(); } };
     col.oninput = () => styleTrack(sid, id, { color: col.value });
     w.onchange = () => styleTrack(sid, id, { weight: Number(w.value) });
   });
@@ -158,6 +158,18 @@ async function runJob(btn, url, payload, sid, body) {
 }
 
 /* ---------------- līniju ielāde un stils ---------------- */
+/* Kur starp punktiem ir > GAP_MS (GNSS nav), līnija ir raustīta: tur nav datu, tikai savienojums. */
+const GAP_MS = 10000;
+function gapLayer(ll, t, opts) {
+  const solid = [[]], dashed = [];
+  ll.forEach((p, i) => {
+    if (i && t[i] - t[i - 1] > GAP_MS) { dashed.push([ll[i - 1], p]); solid.push([]); }
+    solid[solid.length - 1].push(p);
+  });
+  const parts = [L.polyline(solid.filter(x => x.length), opts)];
+  if (dashed.length) parts.push(L.polyline(dashed, { ...opts, dashArray: '6 9', opacity: .75 }));
+  return L.featureGroup(parts);
+}
 async function setOnBatch(sid, ids, on) {
   if (!on) { ids.forEach(id => setOn(keyOf(sid, id), false)); return; }
   const cat = catalogs[sid], need = ids.filter(id => !tracks[keyOf(sid, id)]?.layer);
@@ -168,15 +180,20 @@ async function setOnBatch(sid, ids, on) {
       features.forEach(f => {
         const meta = cat.tracks.find(t => t.id === f.properties.id), pref = prefs[prefKey(meta)] || {};
         const key = keyOf(sid, meta.id);
-        const color = tracks[key]?.color || pref.color || meta.color, weight = tracks[key]?.weight || pref.weight || WEIGHT[meta.group] || 2;
-        const ll = f.geometry.coordinates.map(c => [c[1], c[0]]);
-        const layer = L.polyline(ll, { color, weight, opacity: .92 }).bindTooltip(`${sid.slice(-12)} · ${meta.label}`, { sticky: true });
-        tracks[key] = { sid, meta, on: false, color, weight, layer, ll, t: f.properties.times.map(Date.parse), v: f.properties.speed_mps || [], fitDone: tracks[key]?.fitDone };
+        const color = tracks[key]?.color || pref.color || meta.color, weight = tracks[key]?.weight || pref.weight || meta.weight || WEIGHT[meta.group] || 2;
+        const ll = f.geometry.coordinates.map(c => [c[1], c[0]]), tt = f.properties.times.map(Date.parse);
+        const layer = gapLayer(ll, tt, { color, weight, opacity: .92 }).bindTooltip(`${sid.slice(-12)} · ${meta.label}`, { sticky: true });
+        tracks[key] = { sid, meta, on: false, color, weight, layer, ll, t: tt, v: f.properties.speed_mps || [], info: f.properties.info, fitDone: tracks[key]?.fitDone };
       });
       msg('');
     } catch (e) { msg(e.message, true); return; }
   }
   ids.forEach(id => setOn(keyOf(sid, id), true));
+}
+function gotoTrack(key) {  // nobrauciens ir īss un mazs: pietuvina to un pārceļ slīdni uz tā sākumu
+  const t = tracks[key]; if (!t?.on) return;
+  map.fitBounds(t.layer.getBounds(), { padding: [30, 30], maxZoom: 19 });
+  if (tNow < t.t[0] || tNow > t.t[t.t.length - 1]) showAt(t.t[0]);
 }
 function setOn(key, on) {
   const t = tracks[key]; if (!t) return;
@@ -213,7 +230,7 @@ function interp(t, ms) {
   let lo = 0, hi = a.length - 1;
   while (hi - lo > 1) { const m = (lo + hi) >> 1; if (a[m] <= ms) lo = m; else hi = m; }
   const f = a[hi] === a[lo] ? 0 : (ms - a[lo]) / (a[hi] - a[lo]);
-  return { ll: [t.ll[lo][0] + (t.ll[hi][0] - t.ll[lo][0]) * f, t.ll[lo][1] + (t.ll[hi][1] - t.ll[lo][1]) * f], v: t.v.length ? t.v[lo] + (t.v[hi] - t.v[lo]) * f : null };
+  return { ll: [t.ll[lo][0] + (t.ll[hi][0] - t.ll[lo][0]) * f, t.ll[lo][1] + (t.ll[hi][1] - t.ll[lo][1]) * f], v: t.v.length ? t.v[lo] + (t.v[hi] - t.v[lo]) * f : null, info: t.info ? t.info[f < .5 ? lo : hi] : '' };
 }
 function showAt(ms, fromVideo) {
   tNow = ms;
@@ -227,7 +244,7 @@ function showAt(ms, fromVideo) {
     if (!p) { if (markers[k]) { map.removeLayer(markers[k]); delete markers[k]; } continue; }
     if (!markers[k]) markers[k] = L.circleMarker(p.ll, { radius: 6, color: '#fff', weight: 2, fillColor: t.color, fillOpacity: 1 }).addTo(map);
     markers[k].setLatLng(p.ll).setStyle({ fillColor: t.color });
-    rows += `<div><span class="dot" style="background:${t.color}"></span>${esc(t.sid.slice(-6))} ${esc(t.meta.label)}${p.v != null ? ` · ${p.v.toFixed(2)} m/s` : ''}</div>`;
+    rows += `<div><span class="dot" style="background:${t.color}"></span>${esc(t.sid.slice(-6))} ${esc(t.meta.label)}${p.v != null ? ` · ${p.v.toFixed(2)} m/s` : ''}${t.info && p.v != null ? ` (${(p.v * 3.6).toFixed(0)} km/h) · ${esc(p.info)}` : ''}</div>`;
   }
   $('readout').innerHTML = rows;
 }
@@ -327,13 +344,24 @@ $('speed').addEventListener('change', applyRate);
 
 /* ---------------- SYNC pogas spiedieni: atzīmes uz slīdņa, kartē un saraksts ---------------- */
 const presses = {};   // sid -> {on, data}
+const pressShown = () => localStorage.getItem('mapShowPress') !== '0';  // kopējais slēdzis, atceras starp reizēm
+function setPressShown(on) {
+  localStorage.setItem('mapShowPress', on ? '1' : '0');
+  $('showPress').checked = on; document.body.classList.toggle('no-press', !on);
+  document.querySelectorAll('[data-act=press]').forEach(b => { b.textContent = pressBtn(b.closest('[data-sid]').dataset.sid); });
+  drawTicks(); drawPressMarkers();
+}
+const pressBtn = sid => `${pressShown() && presses[sid]?.on ? '⏱ ✓' : '⏱'} Pogas spiedieni`;
+$('showPress').checked = pressShown(); document.body.classList.toggle('no-press', !pressShown());
+$('showPress').onchange = e => setPressShown(e.target.checked);
 const fmtT = u => new Date(u * 1000).toISOString().slice(11, 23);
 async function togglePresses(sid, body, cat) {
   const st = presses[sid] ||= { on: false, layer: null };
+  if (!pressShown()) { st.on = false; setPressShown(true); }  // paslēptie: klikšķis tos parāda, nevis izslēdz
   if (st.on) { st.on = false; drawPressMarkers(); renderSession(sid, body, cat); drawTicks(); return; }
   try {
     msg('Ielādē pogu spiedienus…');
-    st.data = await api(`/api/sessions/${encodeURIComponent(sid)}/presses`);
+    st.data ||= await api(`/api/sessions/${encodeURIComponent(sid)}/presses`);
     st.on = true; msg(st.data.notes?.[0] || '');
     renderSession(sid, body, cat); drawTicks(); drawPressMarkers();
   } catch (e) { msg(e.message, true); }
@@ -348,7 +376,7 @@ function allPresses() {
 function drawTicks() {
   const box = $('ticks'); if (!box) return;
   box.innerHTML = '';
-  if ($('slider').disabled || tMax <= tMin) return;
+  if ($('slider').disabled || tMax <= tMin || !pressShown()) return;
   allPresses().forEach(p => {
     const ms = p.utc * 1000; if (ms < tMin || ms > tMax) return;
     const f = (ms - tMin) / (tMax - tMin), el = document.createElement('div');
@@ -373,12 +401,13 @@ let pressLayers = [];
 const rootOf = sid => sid.split('__')[0];
 function drawPressMarkers() {
   pressLayers.forEach(l => map.removeLayer(l)); pressLayers = [];
+  if (!pressShown()) return;
   const done = new Set();
   for (const [sid, st] of Object.entries(presses)) {
     const root = rootOf(sid);
     if (!st.on || !st.data || done.has(root)) continue;
     done.add(root);
-    const srcs = Object.values(tracks).filter(t => t.on && t.t.length && rootOf(t.sid) === root)
+    const srcs = Object.values(tracks).filter(t => t.on && t.t.length && t.meta.kind !== 'sled' && rootOf(t.sid) === root)
       .map(t => ({ posAt: u => interp(t, u * 1000)?.ll || null, color: t.color, label: (t.meta.method_label || t.meta.label) + (t.sid !== root ? ' · ' + t.sid.slice(root.length + 2) : '') }));
     if (!srcs.length) continue;
     const side = st.data.gnss.length ? 'gnss' : 'xdk';
@@ -394,11 +423,12 @@ function pressPanel(sid) {
     ${p.paired ? '<span class="ok" title="Pāris ar otra sensora spiedienu">✓</span>' : ''}
     <button data-go="${p.utc}" title="Aiziet uz šo brīdi kartē un video">Iet</button>
     <button data-cal="${p.utc}" title="Pašreizējais video kadrs = šis spiediens (video nobīde)">= video</button></div>`;
-  return `<div class="press"><h5>Pogas spiedieni${d.confidence ? ` · sasaiste ${esc(d.confidence)}, ${d.pairs} pāri` : ''}</h5>
+  return `<details class="press" ${presses[sid].open ? 'open' : ''}><summary>Pogas spiedieni (${d.gnss.length + d.xdk.length})${d.confidence ? ` · sasaiste ${esc(d.confidence)}, ${d.pairs} pāri` : ''}</summary>
     ${d.gnss.map(p => row('g', p)).join('') + d.xdk.map(p => row('x', p)).join('') || '<small>Nav spiedienu.</small>'}
-    <small>Atrodi video kadru, kurā redzams spiediens, pauzē un spied "= video" pie tā paša spiediena.</small></div>`;
+    <small>Atrodi video kadru, kurā redzams spiediens, pauzē un spied "= video" pie tā paša spiediena.</small></details>`;
 }
 function bindPress(sid, body) {
+  body.querySelector('.press')?.addEventListener('toggle', e => { presses[sid].open = e.target.open; });
   body.querySelectorAll('[data-go]').forEach(b => b.onclick = () => showAt(Number(b.dataset.go) * 1000));
   body.querySelectorAll('[data-cal]').forEach(b => b.onclick = () => {
     if (!activeVideo) { msg('Vispirms atver video (▶ Video), pauzē to spiediena kadrā un tad spied "= video".', true); return; }

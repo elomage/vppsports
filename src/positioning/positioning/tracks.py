@@ -26,6 +26,7 @@ class Track:
     h: np.ndarray
     speed: np.ndarray | None = None
     color: str = "#2563eb"
+    info: list[str] | None = None  # papildu teksts katram punktam (rādījumam kartē)
 
     def __len__(self) -> int:
         return len(self.t)
@@ -49,6 +50,19 @@ SOURCE_GROUP = {"bestnav": "receiver", "observation": "observation", "fixed_ppk"
 SOURCE_HUE = {"bestnav": 215, "observation": 140, "fixed_ppk": 290, "float_ppk": 30, "dgps": 265}
 IMU_TRACKS = {"imu:raw": ("imu_raw.csv", "IMU raw (tīrā integrēšana)", "#0e7490"),
               "imu:constrained": ("imu_constrained.csv", "IMU + ZUPT/NHC (bez GNSS)", "#0891b2")}
+
+
+# Nobrauciens pa zināmu trasi (scripts/sled_track_fit.py): <sesija>/sled/<XDK žurnāls>.csv. Līnijas pārklājas, tāpēc dažādi biezumi.
+SLED_STYLE = [("#22d3ee", 9), ("#ef4444", 5.5), ("#facc15", 2.5)]
+
+
+def sled_files(session: Path) -> list[Path]:
+    return sorted((Path(session) / "sled").glob("*.csv"))
+
+
+def _sled_style(session: Path) -> tuple[str, float]:
+    n = Path(session).name.rpartition("__t")[2]
+    return SLED_STYLE[(int(n) - 1) % len(SLED_STYLE) if n.isdigit() else 0]
 
 
 def _hsl(h: float, s: float, l: float) -> str:
@@ -103,6 +117,10 @@ def catalog(session: Path) -> list[dict]:
     for tid, (fname, label, color) in IMU_TRACKS.items():
         if (fusion_dir(session) / fname).is_file():
             items.append({"id": tid, "kind": "imu", "group": "imu", "source": "imu", "source_label": "IMU", "label": label, "color": color})
+    for p in sled_files(session):
+        color, weight = _sled_style(session)
+        items.append({"id": f"sled:{p.stem}", "kind": "sled", "group": "sled", "source": p.stem, "source_label": "Trase",
+                      "label": f"Nobrauciens {p.stem}", "color": color, "weight": weight})
     return items
 
 
@@ -145,6 +163,16 @@ def load_track(session: Path, track_id: str) -> Track:
                 h.append(float(r["height_m"])); ve.append(float(r["ve_mps"])); vn.append(float(r["vn_mps"]))
         ve, vn = np.array(ve), np.array(vn)
         return Track(track_id, label, np.array(t), np.array(lat), np.array(lon), np.array(h), np.hypot(ve, vn), color)
+    if kind == "sled":
+        path = next((p for p in sled_files(session) if p.stem == name), None)
+        if path is None:
+            raise ValueError(f"Nav rezultāta: {track_id}")
+        with path.open(encoding="utf-8") as f:
+            rows = list(csv.DictReader(f))
+        col = lambda k: np.array([float(r[k]) for r in rows])
+        info = [f"{float(r['s_m']):.0f} m" + (f", {r['curve']}. virāža" if r["curve"] else "") + f", siena {abs(float(r['wall_deg'])):.0f}°" for r in rows]
+        return Track(track_id, f"Nobrauciens {name}", np.array([_parse_iso(r["time"]) for r in rows]), col("lat"), col("lon"),
+                     col("height_m") if rows and "height_m" in rows[0] else np.zeros(len(rows)), col("speed_mps"), _sled_style(session)[0], info)
     raise ValueError(f"Nezināms trajektorijas veids: {track_id}")
 
 
@@ -159,6 +187,8 @@ def to_geojson(tr: Track, max_vertices: int = 6000, video_start: float | None = 
              "times": [iso(tr.t[i]) for i in idx]}
     if tr.speed is not None:
         props["speed_mps"] = [round(float(tr.speed[i]), 3) for i in idx]
+    if tr.info is not None:
+        props["info"] = [tr.info[i] for i in idx]
     if video_start is not None:
         props["video_times"] = [round(float(tr.t[i] - video_start), 3) for i in idx]
     return {"type": "Feature", "properties": props,

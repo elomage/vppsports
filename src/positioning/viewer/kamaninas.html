@@ -1,0 +1,94 @@
+<!DOCTYPE html>
+<html lang="lv">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>GNSS · Kamaniņu trase</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="header.css?v=4">
+<script src="sigulda_trase.js"></script>
+<script src="data/kamaninas.js"></script>
+<script>/* bez vietējiem braucienu datiem rāda tikai trasi */ if (typeof DATA === 'undefined') window.DATA = { ...TRASE, rides: {} };</script>
+<style>
+  html, body { margin: 0; height: 100%; font: 14px system-ui, sans-serif; }
+  #map { position: absolute; inset: 72px 0 264px 0; }
+  #bar { box-sizing: border-box; position: absolute; left: 0; right: 0; bottom: 0; height: 64px; display: flex; align-items: center; gap: 12px; padding: 0 12px; background: #fff; border-top: 1px solid #ddd; }
+  #chart { position: absolute; left: 0; right: 0; bottom: 64px; height: 200px; width: 100%; background: #fff; border-top: 1px solid #ddd; }
+  #slider { flex: 1; }
+  .lbl { font-variant-numeric: tabular-nums; min-width: 300px; }
+  .legend { background: #fff; padding: 6px 8px; border-radius: 4px; line-height: 1.5; }
+  .sw { display: inline-block; width: 12px; height: 12px; border-radius: 50%; margin-right: 6px; vertical-align: -1px; }
+</style>
+</head>
+<body>
+<header id="site-header" class="site-header"></header>
+<script src="header.js?v=6"></script>
+<div id="map"></div>
+<canvas id="chart"></canvas>
+<div id="bar">
+  <label>Laiks no starta, s</label>
+  <input id="slider" type="range" min="0" max="62" step="0.1" value="0">
+  <span class="lbl" id="info"></span>
+</div>
+<script>
+const COLORS = { LOG_002: '#2563eb', LOG_003: '#dc2626', LOG_004: '#16a34a' };
+Object.keys(DATA.rides).forEach((n, i) => { COLORS[n] ??= ['#7c3aed', '#ea580c', '#0891b2'][i % 3]; });
+const map = L.map('map');
+L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}', { maxZoom: 20, maxNativeZoom: 19, attribution: 'Esri' }).addTo(map);
+const cl = L.polyline(DATA.centerline, { color: '#facc15', weight: 3, opacity: 0.9 }).addTo(map);
+map.fitBounds(cl.getBounds(), { padding: [20, 20] });
+for (const c of DATA.cells) L.circleMarker([c[0], c[1]], { radius: 6, color: '#fff', weight: 3, fillColor: '#a21caf', fillOpacity: 1 }).bindTooltip(c[2], { permanent: true, direction: 'right' }).addTo(map);
+const rides = {};
+for (const [name, pts] of Object.entries(DATA.rides)) {
+  const start = 0;
+  const t0 = start; // index of motion start (rows every 0.1 s)
+  const layer = L.layerGroup().addTo(map);
+  pts.forEach((p, i) => {
+    if ((i - t0) % 20 !== 0 || i < t0) return;
+    L.circleMarker([p[0], p[1]], { radius: 3, color: COLORS[name], weight: 1, fillOpacity: 0.8 })
+      .bindTooltip(`${name}<br>${p[2]} (tablo ${p[5].toFixed(2)} s)<br>${p[3].toFixed(0)} km/h, ${p[4].toFixed(0)} m<br>${p[7] ? p[7] + '. virāža, ' : ''}sienas leņķis ${Math.abs(p[6]).toFixed(0)}°`).addTo(layer);
+  });
+  const m = L.circleMarker([pts[t0][0], pts[t0][1]], { radius: 8, color: '#000', weight: 2, fillColor: COLORS[name], fillOpacity: 1 }).addTo(map);
+  rides[name] = { pts, t0, m, layer };
+}
+const legend = L.control({ position: 'topright' });
+legend.onAdd = () => {
+  const d = L.DomUtil.create('div', 'legend');
+  d.innerHTML = (Object.keys(rides).length ? '<b>Nobraucieni</b><br>' : '<b>Trase</b> (braucienu datu nav)') + Object.keys(rides).map(n => `<span class="sw" style="background:${COLORS[n]}"></span>${n}`).join('<br>')
+    + '<br><span class="sw" style="background:#facc15"></span>trases ass (OSM)<br><span class="sw" style="background:#a21caf"></span>fotoelementi (FIL)<br><small>punkti ik pa 2 s</small>';
+  return d;
+};
+legend.addTo(map);
+const slider = document.getElementById('slider'), info = document.getElementById('info');
+function upd() {
+  const k = Math.round(parseFloat(slider.value) * 10);
+  const parts = [];
+  for (const [n, r] of Object.entries(rides)) {
+    const p = r.pts[Math.min(r.pts.length - 1, r.t0 + k)];
+    r.m.setLatLng([p[0], p[1]]);
+    parts.push(`<span style="color:${COLORS[n]}">${n.slice(4)}</span> ${p[2]} ${p[3].toFixed(0)} km/h ${p[4].toFixed(0)} m ${Math.abs(p[6]).toFixed(0)}°`);
+  }
+  info.innerHTML = parts.join(' &nbsp; ');
+}
+const cv = document.getElementById('chart');
+function draw() {
+  const W = cv.clientWidth, H = cv.clientHeight, d = devicePixelRatio || 1; cv.width = W * d; cv.height = H * d;
+  const g = cv.getContext('2d'); g.scale(d, d); g.font = '11px system-ui, sans-serif';
+  const L = 44, B = 18, Tp = 30, X = s => L + s / 1340 * (W - L - 8), Y = a => Tp + (100 - Math.min(100, Math.abs(a))) / 100 * (H - Tp - B);
+  g.fillStyle = '#333'; g.fillText('Sienas leņķis zem kamanām (0° = trases apakša, 90° = vertikāla siena) pret attālumu, m', L, 12);
+  for (const a of [0, 30, 60, 90]) { g.strokeStyle = '#e5e5e5'; g.beginPath(); g.moveTo(L, Y(a)); g.lineTo(W - 8, Y(a)); g.stroke(); g.fillStyle = '#666'; g.fillText(a + '°', 14, Y(a) + 4); }
+  for (let s = 0; s <= 1300; s += 100) { g.fillStyle = '#666'; g.fillText(s, X(s) - 8, H - 4); }
+  for (const c of TRASE.curves) { g.fillStyle = '#111'; g.textAlign = 'center'; g.fillText(c.viraza, X((c.sakums_m + c.beigas_m) / 2), 26); g.textAlign = 'start'; }
+  const k = Math.round(parseFloat(slider.value) * 10);
+  for (const [n, r] of Object.entries(rides)) {
+    g.strokeStyle = COLORS[n]; g.lineWidth = 1.5; g.beginPath(); r.pts.forEach((p, i) => i ? g.lineTo(X(p[4]), Y(p[6])) : g.moveTo(X(p[4]), Y(p[6]))); g.stroke();
+    const p = r.pts[Math.min(r.pts.length - 1, k)]; g.fillStyle = COLORS[n]; g.beginPath(); g.arc(X(p[4]), Y(p[6]), 5, 0, 7); g.fill();
+  }
+}
+addEventListener('resize', draw);
+slider.oninput = () => { upd(); draw(); }; upd(); draw();
+</script>
+</body>
+</html>

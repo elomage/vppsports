@@ -3,7 +3,7 @@
   const header = document.getElementById('site-header');
   if (!header) return;
   const current = location.pathname.split('/').pop() || 'map.html';
-  const pages = [['recordings.html', 'Ieraksti'], ['map.html', 'Karte'], ['app.html', 'Apstrāde'], ['analysis.html', 'Datu analīze'], ['alignment.html', 'Sapludināšana']];
+  const pages = [['recordings.html', 'Ieraksti'], ['map.html', 'Karte'], ['app.html', 'Apstrāde'], ['analysis.html', 'Datu analīze'], ['alignment.html', 'Sapludināšana'], ['kamaninas.html', 'Kamaniņu trase'], ['kamaninas3d.html', 'Trase 3D']];
   header.innerHTML = `
     <a class="site-brand" href="map.html" aria-label="GNSS Lab — sākumlapa">
       <span class="site-mark" aria-hidden="true">◉</span> GNSS <small>LAB</small>

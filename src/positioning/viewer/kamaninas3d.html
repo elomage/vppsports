@@ -1,0 +1,222 @@
+<!DOCTYPE html>
+<html lang="lv">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>GNSS · Trase 3D</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="header.css?v=4">
+<script src="sigulda_trase.js"></script>
+<script src="data/kamaninas.js?v=2"></script>
+<script>/* bez vietējiem braucienu datiem rāda tikai trasi */ if (typeof DATA === 'undefined') window.DATA = { ...TRASE, rides: {} };</script>
+<script type="importmap">{"imports":{"three":"https://unpkg.com/three@0.160.0/build/three.module.js","three/addons/":"https://unpkg.com/three@0.160.0/examples/jsm/"}}</script>
+<style>
+  html, body { margin: 0; height: 100%; font: 14px system-ui, sans-serif; color: #1f2933; }
+  body { display: flex; flex-direction: column; overflow: hidden; }
+  .site-header { flex: 0 0 auto; }
+  #app { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr) 350px; grid-template-rows: minmax(0, 1fr) 200px 54px; }
+  #scene { position: relative; min-height: 0; overflow: hidden; background: #dfe8ee; }
+  #scene canvas { display: block; }
+  #tags div { position: absolute; top: 0; left: 0; padding: 1px 6px; border-radius: 4px; background: rgba(255,255,255,.88); font-size: 12px; white-space: nowrap; pointer-events: none; }
+  #err { position: absolute; inset: 40% 10% auto; text-align: center; }
+  #panel { grid-row: 1 / 4; grid-column: 2; overflow: auto; padding: 12px 14px; border-left: 1px solid #d8dee4; background: #fff; }
+  #panel h2 { font-size: 13px; margin: 16px 0 6px; } #panel h2:first-child { margin-top: 0; }
+  #panel label.r { display: flex; align-items: center; gap: 8px; margin: 5px 0; } #panel label.r input[type=range] { flex: 1; min-width: 0; } #panel label.r b { min-width: 42px; text-align: right; font-weight: 500; }
+  select, button { font: inherit; padding: 4px 8px; border: 1px solid #c5cdd5; border-radius: 6px; background: #fff; }
+  .sw { display: inline-block; width: 11px; height: 11px; border-radius: 3px; margin-right: 5px; }
+  table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; font-size: 13px; }
+  th, td { text-align: right; padding: 3px 0 3px 6px; border-bottom: 1px solid #edf0f3; font-weight: 400; } th:first-child { text-align: left; color: #52606d; padding-left: 0; }
+  #rear { display: flex; gap: 6px; } #rear svg { flex: 1; min-width: 0; max-width: 130px; background: #f4f7f9; border-radius: 6px; }
+  .note { font-size: 12px; color: #52606d; line-height: 1.45; }
+  #chartbox { position: relative; border-top: 1px solid #d8dee4; background: #fff; min-width: 0; } #chart { display: block; width: 100%; height: 100%; }
+  #metric { position: absolute; top: 5px; left: 48px; padding: 2px 6px; font-size: 13px; }
+  #tip { position: absolute; top: 46px; padding: 5px 8px; background: #fff; border: 1px solid #c5cdd5; border-radius: 6px; font-size: 12px; pointer-events: none; white-space: nowrap; font-variant-numeric: tabular-nums; }
+  #bar { display: flex; align-items: center; gap: 10px; padding: 0 12px; border-top: 1px solid #d8dee4; background: #fff; min-width: 0; } #slider { flex: 1; min-width: 60px; } #now { min-width: 64px; text-align: right; font-variant-numeric: tabular-nums; }
+  @media (max-width: 800px) {
+    body { overflow: auto; } #app { display: block; } #scene { height: 55vh; } #chartbox { height: 180px; } #bar { height: 54px; } #panel { border-left: 0; }
+  }
+</style>
+</head>
+<body>
+<header id="site-header" class="site-header"></header>
+<script src="header.js?v=6"></script>
+<div id="app">
+  <div id="scene"><div id="tags"></div></div>
+  <aside id="panel">
+    <h2>Braucieni</h2><div id="rides"></div>
+    <h2>Pašreizējais brīdis</h2><table id="vals"></table>
+    <h2>Kamanu sānsvere, skats no aizmugures</h2><div id="rear"></div>
+    <h2>Skats</h2>
+    <label class="r">Kamera <select id="cam"><option value="">Brīva</option></select><button id="home" type="button">Visa trase</button></label>
+    <label class="r">Augstums × <input id="ve" type="range" min="1" max="4" step="0.5" value="1"><b></b></label>
+    <label class="r">Lentes platums, m <input id="width" type="range" min="1" max="12" step="1" value="5"><b></b></label>
+    <label class="r">Izvērst blakus, m <input id="gap" type="range" min="0" max="8" step="0.5" value="0"><b></b></label>
+    <label class="r">Kamanu izmērs × <input id="size" type="range" min="1" max="12" step="1" value="6"><b></b></label>
+    <label class="r"><input id="ground" type="checkbox" checked> Satelīta attēls</label>
+    <label class="r"><input id="walls" type="checkbox" checked> Vertikāle zem trases (augstums)</label>
+    <p class="note">Lentes šķērsslīpums ir kamanu sānsvere attiecīgajā vietā. Visas lentes ir vienāda platuma: kur krāsainās malas atdalās, tur braucienu slīpums atšķiras. Platāka lente atšķirību parāda labāk.</p>
+    <p class="note"><b>Augstums ir novērtējums:</b> aprēķināts no visu braucienu vidējās garensveres un pieskaņots oficiālajiem 117 m startā un 18 m finišā. Tas visiem braucieniem ir kopīgs, tāpēc augstumi savā starpā neatšķiras.</p>
+    <p class="note"><b>Visi braucieni ir uz vienas trases ass</b>, viens virs otra: sānu novietojums metros nav izmērīts. Ar „Izvērst blakus” tās var mākslīgi atbīdīt. Sānsvere virs 90° visticamāk ir pārvērtēta. Satelīta attēls ir plakans un nerāda īsto reljefu.</p>
+  </aside>
+  <div id="chartbox"><canvas id="chart"></canvas><select id="metric" aria-label="Grafika lielums">
+    <option value="v">Ātrums, km/h</option><option value="gap">Laika starpība pret LOG_002 līdz finišam, s</option><option value="roll">Sānsvere, ° (+ pa kreisi)</option><option value="pitch">Garensvere, °</option><option value="z">Augstums, m</option></select><div id="tip" hidden></div></div>
+  <div id="bar"><button id="play" type="button" aria-label="Atskaņot">▶</button>
+    <select id="rate" aria-label="Ātrums"><option value="0.25">0.25×</option><option value="0.5">0.5×</option><option value="1" selected>1×</option><option value="2">2×</option><option value="4">4×</option></select>
+    <select id="sync" aria-label="Salīdzināšana"><option value="t">Vienāds laiks no starta</option><option value="s">Vienāda vieta trasē</option></select>
+    <input id="slider" type="range" aria-label="Pozīcija"><span id="now"></span></div>
+</div>
+<script type="module">
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { Line2 } from 'three/addons/lines/Line2.js';
+import { LineGeometry } from 'three/addons/lines/LineGeometry.js';
+import { LineMaterial } from 'three/addons/lines/LineMaterial.js';
+const $ = id => document.getElementById(id), rad = Math.PI / 180, clamp = (x, a, b) => Math.min(b, Math.max(a, x));
+const COLORS = ['#2a78d6', '#eb6834', '#1baa7a'];
+
+/* ---- dati: x = austrumi, y = augšup, z = dienvidi ---- */
+const [lat0, lon0] = DATA.centerline[DATA.centerline.length >> 1], kx = 111320 * Math.cos(lat0 * rad), ky = 111320;
+const E = lon => (lon - lon0) * kx, S = lat => -(lat - lat0) * ky;
+function find(a, x) { let lo = 0, hi = a.length - 1; while (hi - lo > 1) { const m = (lo + hi) >> 1; if (a[m] <= x) lo = m; else hi = m; } return [lo, hi, clamp((x - a[lo]) / ((a[hi] - a[lo]) || 1), 0, 1)]; }
+const lerpAt = (a, b, x) => { const [i, j, f] = find(a, x); return b[i] + (b[j] - b[i]) * f; };
+const axis = { x: DATA.centerline.map(p => E(p[1])), z: DATA.centerline.map(p => S(p[0])), s: [0] };
+for (let i = 1; i < axis.x.length; i++) axis.s.push(axis.s[i - 1] + Math.hypot(axis.x[i] - axis.x[i - 1], axis.z[i] - axis.z[i - 1]));
+const prof = { s: DATA.profile.map(p => p[0]), z: DATA.profile.map(p => p[1]) };
+const heading = s => { const a = Math.max(0, s - 4), b = s + 4, dx = lerpAt(axis.s, axis.x, b) - lerpAt(axis.s, axis.x, a), dz = lerpAt(axis.s, axis.z, b) - lerpAt(axis.s, axis.z, a), n = Math.hypot(dx, dz) || 1; return [dx / n, dz / n]; };
+const rides = Object.entries(DATA.rides).map(([name, p], i) => {
+  let m = -1; const col = k => p.map(q => q[k]);
+  return { name, i, color: COLORS[i % 3], on: true, x: p.map(q => E(q[1])), zz: p.map(q => S(q[0])), t: col(5), s: p.map(q => m = Math.max(m, q[4])), v: col(3), roll: col(6), curve: col(7), pitch: col(8), z: col(9) };
+});
+const ref = rides[0], T0 = Math.max(...rides.map(r => r.t[0])), T1 = Math.max(...rides.map(r => r.t.at(-1))), S0 = Math.max(...rides.map(r => r.s[0])), S1 = Math.min(...rides.map(r => r.s.at(-1)));
+const tAtS = (r, s) => lerpAt(r.s, r.t, s);
+let cur = 0;   // laiks vai attālums, atkarībā no režīma
+const mode = () => $('sync').value;
+function state(r, u = cur) {
+  const [a, b, f] = find(mode() === 't' ? r.t : r.s, u), q = k => r[k][a] + (r[k][b] - r[k][a]) * f;
+  return { x: q('x'), zz: q('zz'), z: q('z'), s: q('s'), t: q('t'), v: q('v'), roll: q('roll'), pitch: q('pitch'), curve: r.curve[a] };
+}
+const ve = () => +$('ve').value, base = Math.min(...prof.z) - 3, Y = z => (z - base) * ve();
+const side = r => (r.i - (rides.length - 1) / 2) * +$('gap').value;
+function frame(s, pitch, roll) {   // roll > 0: kamanas sasveras pa kreisi
+  const [hx, hz] = heading(s), cp = Math.cos(pitch * rad), f = new THREE.Vector3(hx * cp, Math.sin(pitch * rad), hz * cp), rt = new THREE.Vector3(-hz, 0, hx), up = rt.clone().cross(f), c = Math.cos(roll * rad), n = Math.sin(roll * rad);
+  return { f, flat: rt.clone(), right: rt.clone().multiplyScalar(c).addScaledVector(up, n), up: up.multiplyScalar(c).addScaledVector(rt, -n) };
+}
+
+/* ---- 3D skats ---- */
+let gl; try { gl = new THREE.WebGLRenderer({ antialias: true }); } catch (e) { $('scene').insertAdjacentHTML('beforeend', '<p id="err">Šis pārlūks nevar parādīt 3D (WebGL nav pieejams).</p>'); throw e; }
+$('scene').prepend(gl.domElement); gl.setPixelRatio(Math.min(2, devicePixelRatio));
+const scene = new THREE.Scene(); scene.background = new THREE.Color('#dfe8ee');
+const cam = new THREE.PerspectiveCamera(45, 1, 2, 4000), ctl = new OrbitControls(cam, gl.domElement); ctl.maxPolarAngle = Math.PI * .495;
+scene.add(new THREE.HemisphereLight('#ffffff', '#8a949c', 2.4)); const sun = new THREE.DirectionalLight('#ffffff', 1.6); sun.position.set(200, 400, 150); scene.add(sun);
+const ground = new THREE.Group(), track = new THREE.Group(), lines = new THREE.Group(); scene.add(ground, track, lines);
+{ // satelīta flīzes
+  const Z = 18, n = 2 ** Z, tx = lon => (lon + 180) / 360 * n, ty = lat => (1 - Math.asinh(Math.tan(lat * rad)) / Math.PI) / 2 * n;
+  const lonOf = x => x / n * 360 - 180, latOf = y => Math.atan(Math.sinh(Math.PI * (1 - 2 * y / n))) / rad, la = DATA.centerline.map(p => p[0]), lo = DATA.centerline.map(p => p[1]), load = new THREE.TextureLoader(); load.setCrossOrigin('anonymous');
+  for (let x = Math.floor(tx(Math.min(...lo))) - 1; x <= tx(Math.max(...lo)) + 1; x++) for (let y = Math.floor(ty(Math.max(...la))) - 1; y <= ty(Math.min(...la)) + 1; y++) {
+    const x0 = E(lonOf(x)), x1 = E(lonOf(x + 1)), z0 = S(latOf(y)), z1 = S(latOf(y + 1)), m = new THREE.Mesh(new THREE.PlaneGeometry(x1 - x0, z1 - z0).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color: '#cfd8dc' }));
+    m.position.set((x0 + x1) / 2, 0, (z0 + z1) / 2); ground.add(m);
+    load.load(`https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/${Z}/${y}/${x}`, t => { t.colorSpace = THREE.SRGBColorSpace; m.material.map = t; m.material.color.set('#ffffff'); m.material.needsUpdate = true; draw(); });
+  }
+}
+function strip(pairs, mat) {
+  const g = new THREE.BufferGeometry(), v = [], ix = []; pairs.forEach(([a, b], i) => { v.push(...a, ...b); if (i) { const k = 2 * i; ix.push(k - 2, k - 1, k, k - 1, k + 1, k); } });
+  g.setAttribute('position', new THREE.Float32BufferAttribute(v, 3)); g.setIndex(ix); g.computeVertexNormals(); return new THREE.Mesh(g, mat);
+}
+const wipe = g => { for (const o of [...g.children]) { o.geometry.dispose(); o.material.dispose(); g.remove(o); } };
+function build() {
+  wipe(track); wipe(lines); const wall = [], w = +$('width').value / 2;
+  for (let i = 0; i < prof.s.length; i += 2) { const s = prof.s[i], x = lerpAt(axis.s, axis.x, s), z = lerpAt(axis.s, axis.z, s); wall.push([[x, Y(prof.z[i]) - .4, z], [x, 0.05, z]]); }
+  const m = strip(wall, new THREE.MeshBasicMaterial({ color: '#0f1c26', transparent: true, opacity: .3, side: THREE.DoubleSide, depthWrite: false })); m.visible = $('walls').checked; track.add(m);
+  if (!rides.length) {   // tikai trase: plakana lente pa asi
+    lines.add(strip(prof.s.map((s, i) => { const [hx, hz] = heading(s), x = lerpAt(axis.s, axis.x, s), z = lerpAt(axis.s, axis.z, s), y = Y(prof.z[i]); return [[x + hz * w, y, z - hx * w], [x - hz * w, y, z + hx * w]]; }), new THREE.MeshLambertMaterial({ color: '#facc15', side: THREE.DoubleSide })));
+    return;
+  }
+  const on = rides.filter(r => r.on), many = on.length > 1;
+  for (const r of on) {   // visām vienāds platums; ja ieslēgtas vairākas, pildījums ir caurspīdīgs un atšķirību rāda malas
+    const pairs = []; let last = -9;
+    r.s.forEach((s, i) => { if (s - last < .8) return; last = s; const q = frame(s, r.pitch[i], r.roll[i]), c = new THREE.Vector3(r.x[i], Y(r.z[i]), r.zz[i]).addScaledVector(q.flat, side(r)).addScaledVector(q.up, .02 * r.i); pairs.push([c.clone().addScaledVector(q.right, -w).toArray(), c.addScaledVector(q.right, w).toArray()]); });
+    lines.add(strip(pairs, new THREE.MeshLambertMaterial({ color: r.color, side: THREE.DoubleSide, transparent: many, opacity: many ? .3 : 1, depthWrite: !many })));
+    for (const k of [0, 1]) { const g = new LineGeometry(); g.setPositions(pairs.flatMap(a => a[k])); const l = new Line2(g, new LineMaterial({ color: r.color, linewidth: 2.5 })); l.material.resolution.set($('scene').clientWidth, $('scene').clientHeight); l.renderOrder = 2; lines.add(l); }
+  }
+}
+for (const r of rides) {   // kamanas: divas slieces, sēdeklis un braucējs (guļus, kājas pa priekšu)
+  const g = new THREE.Group(), mat = new THREE.MeshLambertMaterial({ color: r.color }), dark = new THREE.MeshLambertMaterial({ color: '#1f2933' }), box = (x, y, z, px, py, pz, m) => { const b = new THREE.Mesh(new THREE.BoxGeometry(x, y, z), m); b.position.set(px, py, pz); g.add(b); };
+  box(.06, .12, 1.3, -.22, .06, 0, dark); box(.06, .12, 1.3, .22, .06, 0, dark); box(.5, .08, 1.1, 0, .16, .05, mat); box(.4, .18, 1.1, 0, .29, .1, mat); box(.26, .12, .8, 0, .27, -.75, mat);
+  const h = new THREE.Mesh(new THREE.SphereGeometry(.14, 16, 12), dark); h.position.set(0, .34, .78); g.add(h); g.matrixAutoUpdate = false; scene.add(g); r.sled = g;
+  r.tag = document.createElement('div'); r.tag.innerHTML = `<span class="sw" style="background:${r.color}"></span>${r.name}`; $('tags').append(r.tag);
+}
+let chase = null;
+function home() { $('cam').value = ''; chase = null; const b = new THREE.Box3().setFromObject(track), c = b.getCenter(new THREE.Vector3()), d = b.getSize(new THREE.Vector3()), k = Math.max(d.z, d.x / cam.aspect) * .95; ctl.target.copy(c); cam.position.set(c.x - k * .25, c.y + k * .75, c.z + k * .85); ctl.update(); draw(); }
+function draw() {
+  const W = $('scene').clientWidth, H = $('scene').clientHeight; gl.render(scene, cam);
+  for (const r of rides) { const p = r.pos && r.pos.clone().project(cam); r.tag.hidden = !r.on || !p || p.z > 1; if (!r.tag.hidden) r.tag.style.transform = `translate(${(p.x + 1) / 2 * W + 10}px, ${(1 - p.y) / 2 * H - 26 - 20 * r.i}px)`; }
+}
+ctl.addEventListener('change', draw);
+
+/* ---- pašreizējais brīdis ---- */
+const lr = a => Math.abs(a) < .5 ? '0°' : `${Math.abs(a).toFixed(0)}° ${a > 0 ? 'pa kreisi' : 'pa labi'}`;
+function update(snap) {
+  if (!rides.length) { draw(); return; }
+  const st = rides.map(r => state(r)), sc = +$('size').value;
+  rides.forEach((r, i) => {
+    const q = st[i], f = frame(q.s, q.pitch, q.roll); r.pos = new THREE.Vector3(q.x, Y(q.z), q.zz).addScaledVector(f.flat, side(r));
+    r.sled.matrix.makeBasis(f.right, f.up, f.f.clone().negate()).scale(new THREE.Vector3(sc, sc, sc)).setPosition(r.pos); r.sled.visible = r.on;
+    if (chase === r) { const [hx, hz] = heading(q.s), d = 7 * sc + 8, want = new THREE.Vector3(r.pos.x - hx * d, r.pos.y + d * .42, r.pos.z - hz * d); cam.position.lerp(want, snap ? 1 : .15); ctl.target.copy(r.pos); ctl.update(); }
+  });
+  const on = rides.filter(r => r.on), row = (n, f) => `<tr><th>${n}</th>${on.map(r => `<td>${f(st[r.i], r)}</td>`).join('')}</tr>`;
+  $('vals').innerHTML = `<tr><th></th>${on.map(r => `<td><span class="sw" style="background:${r.color}"></span>${r.name.slice(4)}</td>`).join('')}</tr>` + row('Laiks, s', q => q.t.toFixed(2)) + row('Vieta, m', q => q.s.toFixed(0)) + row('Virāža', q => q.curve || '–') + row('Ātrums, km/h', q => q.v.toFixed(0)) + row('Augstums, m', q => q.z.toFixed(0)) + row('Garensvere', q => q.pitch.toFixed(0) + '°')
+    + row(`Aiz ${ref.name.slice(4)}, s`, (q, r) => r === ref ? '–' : q.s < S0 || q.s > S1 ? '' : (tAtS(r, q.s) - tAtS(ref, q.s)).toFixed(2));
+  $('rear').innerHTML = on.map(r => `<svg viewBox="0 0 100 112" role="img" aria-label="${r.name} sānsvere ${lr(st[r.i].roll)}"><line x1="8" x2="92" y1="50" y2="50" stroke="#c5cdd5" stroke-dasharray="3 3"/><g transform="rotate(${-st[r.i].roll} 50 50)"><line x1="18" x2="82" y1="50" y2="50" stroke="#1f2933" stroke-width="2"/><rect x="33" y="42" width="5" height="8" fill="#1f2933"/><rect x="62" y="42" width="5" height="8" fill="#1f2933"/><rect x="30" y="34" width="40" height="8" rx="2" fill="${r.color}"/><circle cx="50" cy="26" r="8" fill="#1f2933"/></g><text x="50" y="105" text-anchor="middle" font-size="11" fill="#1f2933">${lr(st[r.i].roll)}</text></svg>`).join('');
+  $('slider').value = cur; $('now').textContent = mode() === 't' ? cur.toFixed(1) + ' s' : cur.toFixed(0) + ' m'; draw(); chart();
+}
+
+/* ---- grafiks pret attālumu ---- */
+const cv = $('chart'); let hover = null, box;
+const METRIC = { v: [r => r.v, 0], gap: [r => r.s.map((s, i) => s < 50 || s > 1196 ? NaN : r.t[i] - tAtS(ref, s)), 2], roll: [r => r.roll, 0], pitch: [r => r.pitch, 0], z: [r => r.z, 0] };
+function chart() {
+  const W = cv.clientWidth, H = cv.clientHeight, d = devicePixelRatio || 1; if (!W || !rides.length) return; cv.width = W * d; cv.height = H * d;
+  const g = cv.getContext('2d'); g.scale(d, d); g.font = '11px system-ui, sans-serif'; const key = $('metric').value, on = rides.filter(r => r.on);
+  const data = on.map(r => (r.cache ??= {})[key] ??= METRIC[key][0](r)), all = data.flat().filter(Number.isFinite); let lo = Math.min(0, ...all), hi = Math.max(...all, lo + .1); if (key === 'z') lo = 10;
+  const l = 48, b = 20, tp = 46, rg = 14, X = s => l + s / 1340 * (W - l - rg), Yc = v => tp + (hi - v) / (hi - lo) * (H - tp - b); box = { l, w: W - l - rg };
+  const raw = (hi - lo) / 4, p10 = 10 ** Math.floor(Math.log10(raw)), step = [1, 2, 5, 10].map(k => k * p10).find(k => k >= raw);
+  for (let v = Math.ceil(lo / step) * step; v <= hi + 1e-9; v += step) { g.strokeStyle = '#e8ecef'; g.beginPath(); g.moveTo(l, Yc(v)); g.lineTo(W - rg, Yc(v)); g.stroke(); g.fillStyle = '#52606d'; g.textAlign = 'right'; g.fillText(+v.toFixed(2), l - 6, Yc(v) + 4); }
+  g.textAlign = 'center'; for (let s = 0; s <= 1300; s += 100) { g.fillStyle = '#52606d'; g.fillText(s ? s : '0 m', X(s), H - 5); }
+  if (W > 620) for (const c of TRASE.curves) g.fillText(c.viraza, X((c.sakums_m + c.beigas_m) / 2), tp - 4);
+  on.forEach((r, i) => { g.strokeStyle = r.color; g.lineWidth = 2; g.lineJoin = 'round'; g.beginPath(); let pen = 0; r.s.forEach((s, k) => { const v = data[i][k]; if (!Number.isFinite(v)) { pen = 0; return; } pen++ ? g.lineTo(X(s), Yc(v)) : g.moveTo(X(s), Yc(v)); }); g.stroke(); });
+  on.forEach((r, i) => { const q = state(r), v = lerpAt(r.s, data[i], q.s); if (!Number.isFinite(v)) return; g.beginPath(); g.arc(X(q.s), Yc(v), 5, 0, 7); g.fillStyle = r.color; g.fill(); g.strokeStyle = '#fff'; g.stroke(); });
+  $('tip').hidden = hover == null; if (hover == null) return;
+  g.strokeStyle = '#7b8794'; g.lineWidth = 1; g.beginPath(); g.moveTo(X(hover), tp); g.lineTo(X(hover), H - b); g.stroke();
+  $('tip').innerHTML = `<b>${hover.toFixed(0)} m</b>` + on.map((r, i) => { const v = hover < r.s[0] || hover > r.s.at(-1) || key === 'gap' && (hover < 50 || hover > 1196) ? NaN : lerpAt(r.s, data[i], hover); return `<br><span class="sw" style="background:${r.color}"></span>${r.name}: ${Number.isFinite(v) ? v.toFixed(METRIC[key][1]) : '–'}`; }).join('');
+  $('tip').style.left = (X(hover) + 130 > W ? X(hover) - 125 : X(hover) + 10) + 'px';
+}
+const sAt = e => clamp((e.offsetX - box.l) / box.w * 1340, 0, 1340), go = s => { cur = mode() === 's' ? clamp(s, S0, S1) : s <= ref.s[0] ? T0 : tAtS(ref, s); update(true); };
+cv.onpointermove = e => { hover = sAt(e); if (e.buttons) go(hover); else chart(); }; cv.onpointerdown = e => { hover = sAt(e); go(hover); }; cv.onpointerleave = () => { hover = null; chart(); };
+$('metric').onchange = chart;
+
+/* ---- vadība ---- */
+let was = 't';
+function range() { const t = mode() === 't', s = $('slider'); s.min = t ? T0 : S0; s.max = t ? T1 : S1; s.step = t ? .05 : .5; }
+$('sync').onchange = () => { if (mode() !== was) { cur = mode() === 's' ? clamp(lerpAt(ref.t, ref.s, cur), S0, S1) : tAtS(ref, cur); was = mode(); } range(); update(true); };
+$('slider').oninput = e => { cur = +e.target.value; update(true); };
+let playing = false, prev = 0;
+function tick(now) { if (!playing) return; const dt = Math.min(.1, (now - prev) / 1000) * +$('rate').value; prev = now; const end = mode() === 't' ? T1 : S1; cur += mode() === 't' ? dt : dt * Math.max(2, state(ref).v / 3.6); if (cur >= end) { cur = end; play(false); } update(); if (playing) requestAnimationFrame(tick); }
+function play(on) { playing = on; $('play').textContent = on ? '⏸' : '▶'; if (on) { if (cur >= +$('slider').max - .01) cur = +$('slider').min; prev = performance.now(); requestAnimationFrame(tick); } }
+$('play').onclick = () => play(!playing);
+for (const r of rides) {
+  const l = document.createElement('label'); l.className = 'r'; l.innerHTML = `<input type="checkbox" checked><span><span class="sw" style="background:${r.color}"></span>${r.name} · starts ${DATA.rides[r.name].find(p => p[5] >= 0)[2].slice(0, 8)}</span>`; $('rides').append(l);
+  l.firstChild.onchange = e => { r.on = e.target.checked; build(); update(true); }; $('cam').add(new Option('Seko ' + r.name, r.i));
+}
+$('cam').onchange = e => { if (e.target.value === '') { chase = null; return; } chase = rides[e.target.value]; update(true); };
+$('home').onclick = home; $('ground').onchange = e => { ground.visible = e.target.checked; draw(); }; $('walls').onchange = e => { track.children[0].visible = e.target.checked; draw(); };
+for (const id of ['ve', 'width', 'gap', 'size']) { const show = () => { $(id).nextElementSibling.textContent = $(id).value; }; show(); $(id).oninput = () => { show(); if (id !== 'size') build(); update(true); }; }
+function resize() { const w = $('scene').clientWidth, h = $('scene').clientHeight; if (!w || !h) return; gl.setSize(w, h); for (const o of lines.children) o.material.resolution?.set(w, h); cam.aspect = w / h; cam.updateProjectionMatrix(); draw(); chart(); }
+if (rides.length) range(); else {
+  $('chartbox').style.display = $('bar').style.display = 'none'; $('app').style.gridTemplateRows = 'minmax(0, 1fr)'; $('panel').style.gridRow = '1';
+  const h = [...$('panel').querySelectorAll('h2')].find(e => e.textContent === 'Skats'); while (h.previousSibling) h.previousSibling.remove();
+  h.insertAdjacentHTML('beforebegin', '<h2>Siguldas kamaniņu trase</h2><p class="note">Braucienu datu šajā datorā nav, tāpēc redzama tikai trase.</p>');
+}
+build(); resize(); home(); update(true); new ResizeObserver(resize).observe($('scene'));
+window.VIEW = { rides, state, frame, heading, go, get cur() { return cur; }, cam };   // pārbaudēm konsolē
+</script>
+</body>
+</html>
