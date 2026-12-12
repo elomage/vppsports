@@ -26,7 +26,14 @@ Pārnests no atsevišķā `multi_gps` repozitorija (pēdējais commits `6452322`
 | GP14 (kāja 19) | poga → GND (kāja 18) | SYNC, iekšējais pull-up, 20 ms debounce |
 | GP15 (kāja 20) | 330 Ω → sarkana LED → GND | SD kļūda |
 
-LED: deg = fails atvērts, ieraksts gatavs; nodziest uz 150 ms = SYNC spiediens pierakstīts; ātri mirgo + sarkanā LED = SD problēma.
+LED: deg = fails atvērts, ieraksts gatavs; nodziest uz 150 ms = SYNC spiediens pierakstīts; ātri mirgo (pa 5) + sarkanā LED = SD problēma.
+
+SD kļūda (karte nav, nepiemontējas vai ieraksta laikā pazūd kontakts) logeri neaptur: tas mēģina vēlreiz ik ~1 s,
+un, kad karte atkal strādā, turpina **nākamajā** `LOGnnnnn.BIN` + `SYNCnnnnn.CSV` pārī (tur `rx_bytes` sākas no 0).
+Iepriekšējā failā paliek dati līdz pēdējam `f_sync` (≤1 s pirms kļūdas); baiti un SYNC spiedieni, kas nebija paspēti
+ierakstīt, tiek izmesti (USB izvadē `[WARNING] Dropped ... SYNC press(es)`). Pārstartēt nevajag.
+Vienīgais izņēmums ir pilna karte: tad sarkanā LED deg, borta LED mirgo vienmērīgi un ieraksts apstājas.
+Viens brauciens tādēļ var būt sadalīts vairākos LOG failos.
 **Secība:** vispirms ieslēdz Pico, gaidi, kamēr LED deg, tikai tad ieslēdz GNSS moduli.
 
 SYNC fails: `SYNC,<time_us>,<seq>,<rx_bytes>`. `time_us` ir Pico pulkstenis kopš palaišanas, `rx_bytes` ir baitu nobīde

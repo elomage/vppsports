@@ -75,14 +75,19 @@ class ButtonSync:
 
 def read_sync_file(path: Path, time_scale: float) -> list[Press]:
     presses: list[Press] = []
+    seen: set[int] = set()
     for line in Path(path).read_text(encoding="utf-8", errors="replace").splitlines():
         if not line.startswith("SYNC,"):
             continue
         parts = line.strip().split(",")
         try:
-            presses.append(Press(int(parts[2]), float(parts[1]) * time_scale, int(parts[3])))
+            press = Press(int(parts[2]), float(parts[1]) * time_scale, int(parts[3]))
         except (IndexError, ValueError):
             continue
+        if press.seq in seen:  # the loggers repeat the last line when the file is closed
+            continue
+        seen.add(press.seq)
+        presses.append(press)
     return presses
 
 
@@ -171,21 +176,26 @@ def compute_button_sync(
     if not matched:
         raise SystemExit("No GNSS press matches an XDK press by spacing; check that the two files are from the same session.")
 
-    utc_by_press = {g.seq: clock.utc_at(g.marker) for g, _, _ in matched}
-    usable = [(g, x, e) for g, x, e in matched if utc_by_press[g.seq] is not None]
-    if not usable:
+    utc_by_press = {g.seq: clock.utc_at(g.marker) for g in gnss}
+    datable = [g for g in gnss if utc_by_press[g.seq] is not None]
+    if not datable:
         raise SystemExit("The receiver time at the GNSS presses is unknown (no valid time in the BIN there).")
+    usable = matched
 
-    # The Pico clock is exact between presses; the byte offset only dates a press to the message spacing.
-    # Date the Pico clock once from all presses instead of trusting each byte lookup separately.
-    clock_residuals = [utc_by_press[g.seq] - g.t_s for g, _, _ in usable]
+    # The Pico clock is exact between presses; the byte offset only dates a press to the message spacing (and not at
+    # all once the BIN has no valid time, e.g. the logger stopped writing). Date the Pico clock once from every press
+    # of the file that the BIN can date, then put all presses on it.
+    clock_residuals = [utc_by_press[g.seq] - g.t_s for g in datable]
     pico_to_utc = statistics.median(clock_residuals)
+    undated = [g.seq for g, _, _ in matched if utc_by_press[g.seq] is None]
+    if undated:
+        notes.append(f"GNSS press(es) {undated} are past the valid time in the BIN: dated by the Pico clock only")
     pairs: list[PressPair] = []
     for g, x, err in usable:
         refined = g.t_s + pico_to_utc
         pairs.append(PressPair(
             gnss_seq=g.seq, xdk_seq=x.seq, interval_error_ms=err * 1000.0,
-            gnss_utc=utc_by_press[g.seq], gnss_utc_refined=refined,
+            gnss_utc=utc_by_press[g.seq] if utc_by_press[g.seq] is not None else refined, gnss_utc_refined=refined,
             xdk_t_s=x.t_s, xdk_clock0_utc=refined - x.t_s,
         ))
     estimates = [p.xdk_clock0_utc for p in pairs]

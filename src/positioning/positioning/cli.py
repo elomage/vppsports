@@ -1,11 +1,11 @@
-"""python -m positioning <komanda>: list | process-recording | detect | split | resize | reslice | process | sync | fuse | video | serve"""
+"""python -m positioning <komanda>: list | import-folder | process-recording | detect | split | resize | reslice | process | sync | fuse | video | serve"""
 from __future__ import annotations
 
 import argparse
 import json
 import sys
 
-from . import detect, fusion, imu_sync, pipeline, recordings, server, splitter, trip_data, video
+from . import detect, fusion, import_folder, imu_sync, pipeline, recordings, server, splitter, trip_data, video
 
 
 def _p(obj) -> None:
@@ -21,6 +21,11 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="positioning")
     sub = ap.add_subparsers(dest="cmd", required=True)
     sub.add_parser("list", help="garie ieraksti")
+    s = sub.add_parser("import-folder", help="SD karšu mape (gnss/ + xdk/): ieraksti, XDK piesaiste pēc pogām, brauciens katram XDK, fūzija")
+    s.add_argument("folder"); s.add_argument("--dry-run", action="store_true", help="tikai parādīt XDK -> GNSS piesaisti")
+    s.add_argument("--no-process", action="store_true"); s.add_argument("--no-fuse", action="store_true")
+    s.add_argument("--min-trip-s", type=float, default=import_folder.MIN_TRIP_S)
+    s.add_argument("--sources"); s.add_argument("--methods"); s.add_argument("--jobs", type=int, default=4)
     s = sub.add_parser("process-recording", help="1. solis: CSV/RINEX/single/PPK VISAM ierakstam, tad braucieni tiek izgriezti no jauna")
     s.add_argument("recording"); s.add_argument("--steps", default="csv,rinex,observation_single,ppk")
     s.add_argument("--base", default="auto"); s.add_argument("--ppk-mode", default="all"); s.add_argument("--no-reslice", action="store_true")
@@ -53,6 +58,11 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if a.cmd == "list":
             _p(recordings.list_recordings())
+        elif a.cmd == "import-folder":
+            r = import_folder.run(a.folder, process=not a.no_process, fuse=not a.no_fuse, dry_run=a.dry_run,
+                                  min_trip_s=a.min_trip_s, fuse_sources=a.sources.split(",") if a.sources else None,
+                                  fuse_methods=a.methods.split(",") if a.methods else None, jobs=a.jobs, log=print)
+            _p(r)
         elif a.cmd == "process-recording":
             r = pipeline.process_recording(a.recording, a.steps.split(","), a.base, a.ppk_mode, reslice=not a.no_reslice, log=print)
             _p({k: v for k, v in r.items() if k != "results"})

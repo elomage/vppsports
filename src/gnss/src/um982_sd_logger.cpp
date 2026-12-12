@@ -44,7 +44,10 @@
 //   time_us  = time_us_64() at the edge (monotonic, since boot)
 //   rx_bytes = UART bytes received so far = byte offset in LOGnnnnn.BIN
 //   The LED goes OFF for 150 ms on every press as visual feedback.
-//   SD problem (no card / mount or write failure): red LED on GP15 (pin 20) ON + onboard LED blinks fast.
+//   SD problem (no card / mount or write failure): red LED on GP15 (pin 20) ON + onboard LED blinks fast
+//   (bursts of 5). The logger keeps retrying; once the card works again it continues in the NEXT
+//   LOGnnnnn.BIN + SYNCnnnnn.CSV pair (rx_bytes restarts at 0 there). No reboot needed.
+//   Card full: red LED ON + steady fast blink, logging stops for good.
 //   The raw UM982 binary stream is NOT modified.
 //
 // Important:
@@ -86,6 +89,12 @@ static char g_log_path[64] = {0};
 
 static uint64_t g_total_file_bytes = 0;
 static unsigned g_log_index = 0;
+
+// Set when f_write accepted fewer bytes than asked with FR_OK: the card is full.
+// Re-mounting would not help, so this is the one SD error that stops logging for good.
+static bool g_disk_full = false;
+
+static sd_card_t *g_sd = NULL;
 
 // --------------------------
 // SYNC button
@@ -311,7 +320,14 @@ static bool mount_sd_card(sd_card_t **out_sd) {
         return false;
     }
 
+    g_sd = sd;
     const char *drive = sd_get_drive_prefix(sd);
+
+    // Force the full SPI card init on every attempt. After a write failure the driver may
+    // still think the card is initialized, and would then skip the init the card now needs
+    // (e.g. it was reseated or lost power for a moment).
+    sd->state.m_Status |= STA_NOINIT;
+
     FRESULT fr = f_mount(&sd->state.fatfs, drive, 1);
 
     if (fr != FR_OK) {
@@ -398,6 +414,10 @@ static bool write_bytes_to_file(const uint8_t *data, size_t len) {
     if (fr != FR_OK || bw != len) {
         printf("ERROR: f_write failed: %s (%d), wrote %u of %u bytes\n",
                FRESULT_str(fr), fr, bw, (unsigned)len);
+        if (fr == FR_OK) {
+            printf("ERROR: SD card is full.\n");
+            g_disk_full = true;
+        }
         return false;
     }
 
@@ -513,11 +533,11 @@ static int flush_sync_events() {
 }
 
 // --------------------------
-// Fatal error loop
+// SD error indication and recovery
 // --------------------------
 // SD problem indicator:
 //   - external red LED on ERROR_LED_PIN is ON (set to -1 to disable it)
-//   - onboard LED blinks fast (150 ms)
+//   - onboard LED blinks fast: bursts of 5 while retrying, steady 150 ms when the card is full
 // The Pico 2 W has no red LED of its own, so wire one: GP15 (pin 20) -> 330 ohm -> LED -> GND.
 static constexpr int ERROR_LED_PIN = 15;
 
@@ -535,6 +555,7 @@ static void error_led_set(bool on) {
     }
 }
 
+// Only for a full card: nothing else can be done, so stop with a steady pattern.
 static void fatal_blink_loop() {
     error_led_set(true);
     while (true) {
@@ -545,11 +566,59 @@ static void fatal_blink_loop() {
     }
 }
 
+// SD problem pattern while retrying: red LED ON, 5 fast onboard blinks (~1 s).
+static void sd_retry_blinks() {
+    error_led_set(true);
+    for (int i = 0; i < 5; ++i) {
+        led_set(true);
+        sleep_ms(100);
+        led_set(false);
+        sleep_ms(100);
+    }
+}
+
+// Throw away buffered UART bytes and queued SYNC presses, and restart the byte counter.
+// The counter must stay equal to the byte offset in the current LOGnnnnn.BIN, because SYNC
+// events store it as rx_bytes, so it can only restart together with a new, empty file.
+// Presses still queued point into the previous counter, so they are dropped with it.
+static void reset_stream_for_new_file() {
+    uint32_t irq_state = save_and_disable_interrupts();
+    g_ring_tail = g_ring_head;
+    g_total_rx_bytes = 0;
+    uint32_t dropped_presses = (g_sync_head - g_sync_tail) & (SYNC_QUEUE_SIZE - 1);
+    g_sync_tail = g_sync_head;
+    restore_interrupts(irq_state);
+
+    if (dropped_presses > 0) {
+        printf("[WARNING] Dropped %lu SYNC press(es) that could not be written before the SD failure.\n",
+               (unsigned long)dropped_presses);
+    }
+}
+
+// Close both files and unmount, ignoring errors: the card may already be gone.
+static void close_files_and_unmount() {
+    if (g_log_file_open)  { f_close(&g_log_file);  g_log_file_open = false; }
+    if (g_sync_file_open) { f_close(&g_sync_file); g_sync_file_open = false; }
+    if (g_sd) {
+        f_unmount(sd_get_drive_prefix(g_sd));
+        g_sd->state.mounted = false;
+    }
+}
+
 // Keep trying to mount the card and open the log + sync files until it works,
 // so inserting/reseating the card does not need a reboot. Red LED is ON meanwhile.
-static const char *wait_for_sd_and_files() {
+// discard_pending=false keeps bytes buffered since boot (first start: GNSS data received
+// before the card was ready still lands at the start of the first file).
+static const char *wait_for_sd_and_files(bool discard_pending) {
     while (true) {
         sd_card_t *sd = NULL;
+
+        // Reset before the attempt, not after the files are open: bytes and presses that
+        // arrive while the files are being opened then belong to the new file and counter.
+        if (discard_pending) {
+            reset_stream_for_new_file();
+        }
+        discard_pending = true;
 
         if (mount_sd_card(&sd)) {
             const char *drive_prefix = sd_get_drive_prefix(sd);
@@ -565,22 +634,34 @@ static const char *wait_for_sd_and_files() {
         }
 
         printf("SD not ready. Check card and wiring. Retrying...\n");
-        error_led_set(true);
-        for (int i = 0; i < 5; ++i) {
-            led_set(true);
-            sleep_ms(100);
-            led_set(false);
-            sleep_ms(100);
-        }
-
-        // Bytes received while there is no file are stale; start clean once the card works.
-        // Reset the byte counter together with the ring: it must stay equal to the byte offset
-        // in LOGnnnnn.BIN, because SYNC events store it as rx_bytes.
-        uint32_t irq_state = save_and_disable_interrupts();
-        g_ring_tail = g_ring_head;
-        g_total_rx_bytes = 0;
-        restore_interrupts(irq_state);
+        sd_retry_blinks();
     }
+}
+
+// Called when writing to the open files fails during logging (card lost contact, power dip,
+// card reseated). Instead of stopping for good, close everything and wait for the card again,
+// then continue in the next LOGnnnnn.BIN / SYNCnnnnn.CSV pair. Data up to the last f_sync
+// (at most SYNC_INTERVAL_MS old) stays in the previous file.
+static void recover_sd_after_failure(const char *what) {
+    if (g_disk_full) {
+        printf("Logging stopped: SD card is full (%s).\n", what);
+        close_files_and_unmount();
+        fatal_blink_loop();
+    }
+
+    printf("[ERROR] %s failed. Closed %s, re-mounting the SD card...\n", what, g_log_path);
+    close_files_and_unmount();
+
+    // One retry pattern first: a card that just lost contact often needs a moment,
+    // and it keeps a card that mounts but cannot write from creating files in a tight loop.
+    sd_retry_blinks();
+
+    const char *drive_prefix = wait_for_sd_and_files(true);
+
+    printf("Recovered. Mounted: %s\n", drive_prefix);
+    printf("Logging continues in: %s\n", g_log_path);
+    printf("Sync events: %s\n\n", g_sync_path);
+    led_set(true);
 }
 
 // --------------------------
@@ -608,7 +689,7 @@ int main() {
            UART_TX_PIN, UART_RX_PIN, UART_BAUD);
     printf("Now mounting SD and opening log file...\n");
 
-    const char *drive_prefix = wait_for_sd_and_files();
+    const char *drive_prefix = wait_for_sd_and_files(false);
 
     // Enable the button only once the sync file exists.
     init_sync_button();
@@ -640,15 +721,21 @@ int main() {
         // Drain received bytes to SD.
         // One chunk per loop keeps latency low and avoids spending too long in one call.
         if (!drain_ring_to_sd_once()) {
-            printf("Logging stopped because SD write failed.\n");
-            fatal_blink_loop();
+            recover_sd_after_failure("SD write");
+            last_total_rx = 0;      // byte counter restarted with the new file
+            led_off_until_us = 0;
+            last_sync_ms = to_ms_since_boot(get_absolute_time());
+            continue;
         }
 
         // SYNC button events -> sync CSV, LED blink as feedback.
         int sync_written = flush_sync_events();
         if (sync_written < 0) {
-            printf("Logging stopped because sync file write failed.\n");
-            fatal_blink_loop();
+            recover_sd_after_failure("SYNC file write");
+            last_total_rx = 0;
+            led_off_until_us = 0;
+            last_sync_ms = to_ms_since_boot(get_absolute_time());
+            continue;
         }
         if (sync_written > 0) {
             led_set(false);
@@ -663,8 +750,11 @@ int main() {
 
         if ((now_ms - last_sync_ms) >= SYNC_INTERVAL_MS) {
             if (!drain_ring_to_sd_fully() || !sync_log_file()) {
-                printf("Logging stopped because SD sync failed.\n");
-                fatal_blink_loop();
+                recover_sd_after_failure("SD sync");
+                last_total_rx = 0;
+                led_off_until_us = 0;
+                last_sync_ms = to_ms_since_boot(get_absolute_time());
+                continue;
             }
 
             last_sync_ms = now_ms;

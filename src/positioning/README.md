@@ -53,6 +53,7 @@ Vecā karte (`index.html`) ir saglabāta, bet vairs nav navigācijā.
 
 | solis | CLI | API |
 |---|---|---|
+| 0. visa SD karšu mape (gnss/ + xdk/) | `python -m positioning import-folder <mape> [--dry-run] [--no-fuse]` | — |
 | 1. visa ieraksta apstrāde | `python -m positioning process-recording <ieraksts>` | `POST /api/recordings/<id>/process {steps, base:"auto", ppk_mode:"all"}` → darbs |
 | PPK kvalitāte (fix/float %) | — | `GET /api/recordings/<id>/ppk-quality` |
 | 2. braucienu atrašana | `python -m positioning detect <ieraksts> [--create] [--set v_move_mps=3]` | `POST /api/recordings/<id>/detect {params}` |
@@ -92,6 +93,14 @@ paliek, tāpēc rezerves "griezt → PPK" `POST /api/trips/<id>/process {steps:[
 `GET …/video/position`, `…/video/tracks`, `…/video/stream`.
 Trajektoriju id: `gnss:bestnav|fixed_ppk|float_ppk|dgps|observation`, `fusion:<avots>__<metode>`.
 Visas atbildes: `{ok:true,…}` vai `{ok:false,error}` (400/500).
+
+**Vairāki XDK žurnāli vienam GNSS ierakstam** (`positioning/import_folder.py`). GNSS loggeris ieraksta ilgāk nekā katrs XDK
+žurnāls, un numuri nesakrīt (2026-11-30: LOG00001.BIN ↔ LOG_001..004, LOG00002 ↔ LOG_005..008, LOG00003 ↔ LOG_009).
+`import-folder` arhivē BIN, apstrādā visu ierakstu, katram XDK žurnālam atrod GNSS ierakstu pēc pogu spiedienu atstarpēm
+(alkatīgi: vispirms žurnāli ar visvairāk sapārotiem spiedieniem, GNSS spiedieni tiek "aizņemti", logi nepārklājas, vajag ≥ 2
+pārus), izveido braucienu `XDK LOG_nnn` tieši XDK žurnāla logā, iestata pogas sinhronizāciju un palaiž fūziju. Kartē zem
+ieraksta ir "Viss ieraksts" un katrs XDK gabals. Ja GNSS BIN XDK logā nav datu (LOG_008: GNSS loggeris pārstāja rakstīt
+13:40), brauciens netiek veidots. Spiedieni, kuriem BIN vairs nav derīga laika, tiek datēti ar Pico pulksteni.
 
 ## PPK un griešanas secība
 
@@ -161,6 +170,32 @@ Esošajiem ierakstiem tas sāk darboties pēc PPK pārrēķina ("Apstrādāt vis
 **Ko darīt aparatūrā/mērījumos**, lai fix būtu biežāk: ģeodēziska vai vismaz zemes plaknes antena rover; antena pēc
 iespējas tālāk no metāla un ķermeņa; ≥ 2–5 min stāvēšana atklātā vietā pirms starta (filtrs visa ieraksta PPK to izmanto);
 tuvāka bāze (savs UM982 uz zināma punkta trases tuvumā) — Siguldas trase no JURM ir ~65 km, kas ar šādiem datiem fix nedos.
+
+### GLONASS AR izslēgts (mērījums 2026-12-10) — pašreizējais labākais veids
+
+**Lēmums:** visos `config/rtklib_ppk*.conf` ir `pos2-gloarmode=off`. GLONASS mērījumi joprojām tiek izmantoti,
+tikai to fāzes nesakritības netiek fiksētas: UM982 un JURM ir dažādu ražotāju uztvērēji, un GLONASS (FDMA) starpfrekvenču
+nobīdes starp tiem atšķiras, tāpēc GLONASS fix ir neuzticams un velk lejā arī pārējo sistēmu fix.
+
+*LOG00013 (2026-05-12, 86 s, gandrīz stāv, JURM bāze), RINEX ar `--obs-profile full`, `rtklib_ppk_fixed.conf`:*
+
+| konfigurācija | fix % |
+|---|---|
+| L1, visas sistēmas, `gloarmode=on` (iepriekšējā) | 52.6 |
+| L1+L2 vai L1+L2+L5, visas sistēmas, `gloarmode=on` | 0.1 |
+| L1+L2: tikai GPS / GPS+GLO / GPS+GAL / GPS+BDS | 69.6 / 25.7 / 88.0 / 92.0 |
+| **L1, visas sistēmas, `gloarmode=off`** | **91.7** |
+| L1+L2 / L1+L2+L5, visas sistēmas, `gloarmode=off` | 87.7 / 86.8 |
+
+Fix pozīcijas starp neatkarīgām kombinācijām (piem., L1 visas sistēmas pret L1+L2 GPS+BDS) sakrīt 0.6–1.0 cm robežās
+(p95 ≤ 1.2 cm, > 10 cm tikai 1–2 epohas no ~1400), tātad fix ir īsti. Vairākas frekvences īsā bāzes līnijā fix % nepalielina,
+bet fix ir nedaudz ciešāki (0.6–0.8 cm pret 1.0 cm); garā bāzes līnijā (Sigulda–JURM ~65 km) L1+L2 būs vajadzīgs jonosfēras
+dēļ — tad `pos1-frequency=2` un RINEX ar `--obs-profile full`, bet **tikai kopā ar `gloarmode=off`**. GPS L5 (tikai GPS:
+L1+L2+L5 39.7 % pret L1+L2 69.6 %) strādā sliktāk nekā L2; iespējamais iemesls ir rover `L5Q` pret bāzes `L5X` (nepārbaudīts).
+
+LOG00043 (slikta antena, sk. augstāk) ar jebkuru frekvenču skaitu un `gloarmode=on` fix nedeva (0–1 %, ratio ~1.0); L1+L2+L5
+tur samazināja statiskās pozīcijas izkliedi par ~15–20 % (H std 0.062 → 0.051 m). Šis ir viens īss ieraksts labos apstākļos;
+trasē ar lielu ātrumu fix būs mazāk.
 
 ## Ierobežojumi
 - GPS→UTC 18 s (kā visā projektā; `BinIndex` ņem N4 headera leap, ja derīgs).
