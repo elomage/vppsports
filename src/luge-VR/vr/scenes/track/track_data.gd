@@ -53,6 +53,9 @@ class Segment:
 
 ## Total length of the construction. Includes length before the start line.
 var length: float = 0.0
+## Length from the data file (start of the model to the finish line), before the
+## centreline is built; [member length] is later replaced by the built centreline length.
+var nominal_length: float = 0.0
 ## Width of the track.
 var width: float  = 0.0
 ## Base height of side walls in meters.
@@ -155,6 +158,7 @@ func fill(data: Dictionary):
 		0
 	)
 	length = data["length"] - start_at
+	nominal_length = length
 	width = data["width"]
 	default_height = data["default_height"]
 	R_fillet = data["fillet_radius"]
