@@ -53,6 +53,13 @@ func _ready() -> void:
 		material.set_shader_parameter("track_length", track_data.length)
 		mesh_instance.set_surface_override_material(0, material)
 		
+		# Cosmetic scenery: snowy terrain, forest and distant mountains.
+		var scenery := Scenery.new()
+		scenery.name = "Scenery"
+		add_child(scenery)
+		scenery.set_config(cfg)
+		scenery.build(centerline.curve)
+		
 		# Add surrounding objects along the track.
 		surroundings.multimesh.instance_count = centerline.curve.point_count
 		for i in range(surroundings.multimesh.instance_count):

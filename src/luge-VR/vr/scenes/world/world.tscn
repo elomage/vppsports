@@ -4,7 +4,10 @@
 [ext_resource type="PackedScene" uid="uid://krawrbv0tcm0" path="res://scenes/player/player.tscn" id="3_1fp7r"]
 
 [sub_resource type="ProceduralSkyMaterial" id="ProceduralSkyMaterial_1fp7r"]
+sky_top_color = Color(0.26, 0.47, 0.78, 1)
+sky_horizon_color = Color(0.74, 0.82, 0.9, 1)
 ground_bottom_color = Color(0.31382, 0.31239477, 0.28846735, 1)
+ground_horizon_color = Color(0.74, 0.82, 0.9, 1)
 
 [sub_resource type="Sky" id="Sky_gv5m4"]
 sky_material = SubResource("ProceduralSkyMaterial_1fp7r")
@@ -12,6 +15,10 @@ sky_material = SubResource("ProceduralSkyMaterial_1fp7r")
 [sub_resource type="Environment" id="Environment_f3sb7"]
 background_mode = 2
 sky = SubResource("Sky_gv5m4")
+fog_enabled = true
+fog_light_color = Color(0.78, 0.84, 0.92, 1)
+fog_density = 0.00035
+fog_sky_affect = 0.2
 
 [node name="World" type="Node3D"]
 
