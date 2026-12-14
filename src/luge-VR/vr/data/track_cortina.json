@@ -45,7 +45,7 @@
 			{ "Sx_entrance": 572.50, "length": 85.00, "radius": 21.0, "turn": -1, "angle": 160 },
 			{ "Sx_entrance": 669.00, "length": 86.00, "radius": 140.0, "turn": 1, "angle": 26 },
 			{ "Sx_entrance": 805.00, "length": 77.00, "radius": 29.0, "turn": 1, "angle": 110 },
-			{ "Sx_entrance": 893.00, "length": 148.00, "radius": 33.5, "turn": -1, "angle": 50 },
+			{ "Sx_entrance": 893.00, "length": 148.00, "radius": 33.5, "turn": -1, "angle": 180 },
 			{ "Sx_entrance": 1072.00, "length": 10.50, "radius": 400.0, "turn": -1, "angle": 1 },
 			{ "Sx_entrance": 1089.00, "length": 12.50, "radius": 500.0, "turn": 1, "angle": 1 },
 			{ "Sx_entrance": 1106.50, "length": 112.50, "radius": 31.0, "turn": 1, "angle": 154 },
