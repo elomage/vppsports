@@ -13,6 +13,19 @@ signal angle_signal(angle: float)
 signal distance_signal(distance: int)
 ## Steering input notifications.
 signal steering_signal(strength: float)
+## Emitted once when the sled has left the track (airborne for longer than [member off_track_time]).
+signal off_track_signal
+
+## Speed given by the first press of the push key at the start (pulling on the start handles) [m/s].
+@export var start_push: float = 4.0
+## Speed added by each further press, like the paddle strokes on the ice after the start [m/s].
+@export var paddle_push: float = 1.5
+## Maximum number of paddle strokes after the start push.
+@export var paddle_count: int = 4
+## Paddling is only possible within this distance from the start [m].
+@export var paddle_zone: float = 35.0
+## The sled counts as off the track after this long without contact with the track [s].
+@export var off_track_time: float = 1.5
 
 ## Maximum steering force.
 ## Steering force is calculated, multiplying this value with steering input (0-1).
@@ -44,6 +57,12 @@ var steering_min: float = 0
 var ride_params: Array = []
 ## Trajectory of the ride to store into a file.
 var ride_trajectory_poses: Array = []
+## Whether the start push has been given, and how many paddle strokes followed.
+var started: bool = false
+var strokes: int = 0
+## Time without contact with the track [s], and whether off_track_signal was sent.
+var airborne_time: float = 0.0
+var off_track: bool = false
 
 func _notification(what: int) -> void:
 	if what == NOTIFICATION_EXIT_TREE or what == NOTIFICATION_WM_CLOSE_REQUEST:
@@ -81,10 +100,20 @@ func _parse_steering_txt(file: FileAccess):
 	steering_max = steering_values.max()
 	steering_min = steering_values.min()
 
-# For initial acceleration.
-func _apply_pushing():	
-	if Input.is_action_just_pressed("ui_accept"):
-		linear_velocity.z += -10.0
+# Start push and paddle strokes. Pushes act along the direction of travel (at rest: the start
+# direction, -Z), only near the start, and only a limited number of times, as in real luge.
+func _apply_pushing():
+	if not Input.is_action_just_pressed("ui_accept"):
+		return
+	var forward := Vector3.FORWARD
+	if linear_velocity.length() > 0.5:
+		forward = linear_velocity.normalized()
+	if not started:
+		started = true
+		linear_velocity += forward * start_push
+	elif strokes < paddle_count and distance < paddle_zone:
+		strokes += 1
+		linear_velocity += forward * paddle_push
 
 # Steering input processing.
 # NOTE: Steering is inverse, that is, one uses left input to steer right and vice versa.
@@ -145,6 +174,10 @@ func _set_config(config: ConfigFile):
 	max_steer_force = config.get_value("player", "max_steer_force")
 	mass = config.get_value("player", "mass")
 	save_ride_params = config.get_value("player", "save_ride_params")
+	start_push = config.get_value("player", "start_push", start_push)
+	paddle_push = config.get_value("player", "paddle_push", paddle_push)
+	paddle_count = config.get_value("player", "paddle_count", paddle_count)
+	paddle_zone = config.get_value("player", "paddle_zone", paddle_zone)
 	ride_params_path = config.get_value("player", "ride_params_path")
 	ride_trajectory_path = config.get_value("player", "ride_trajectory_path")	
 
@@ -170,6 +203,16 @@ func _ready() -> void:
 	start_time = Time.get_ticks_msec() / 1000.0
 
 func _integrate_forces(state: PhysicsDirectBodyState3D) -> void:
+	# Off-track detection: a luge never flies for long, so a long time without contact
+	# means the sled has been thrown out of the track.
+	if state.get_contact_count() == 0 and (started or distance > 5.0):
+		airborne_time += state.step
+		if airborne_time > off_track_time and not off_track:
+			off_track = true
+			off_track_signal.emit.call_deferred()
+	else:
+		airborne_time = 0.0
+	
 	# Makes collisions less dramatic
 	for i in range(state.get_contact_count()):
 		var normal = state.get_contact_local_normal(i)
