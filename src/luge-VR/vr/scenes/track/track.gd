@@ -16,6 +16,13 @@ func _set_config(config: ConfigFile):
 	track_data.wall_lead = config.get_value("track", "wall_lead", track_data.wall_lead)
 
 func _ready() -> void:
+	# The curve and multimesh are sub-resources of track.tscn, which Godot caches and shares
+	# between scene instances. Work on fresh copies, otherwise a restart (scene reload) appends
+	# a second track to the curve of the previous run.
+	centerline.curve = centerline.curve.duplicate()
+	centerline.curve.clear_points()
+	surroundings.multimesh = surroundings.multimesh.duplicate()
+	
 	var cfg = FileUtils.load_config("res://config.cfg")
 	_set_config(cfg)
 	
