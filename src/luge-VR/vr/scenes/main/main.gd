@@ -4,10 +4,12 @@ extends Node
 ## The HUD shows the position along the track (distance from the start line, measured on the
 ## track centreline), not the distance travelled by the sled, so sliding sideways or backwards
 ## does not add to it. The run ends with a message and a pause when the sled
-## - passes the finish line (with the time from the start line),
+## - has stopped on the run-out after the finish line (the time from the start line to the finish
+##   line is shown as soon as it is crossed),
 ## - stops or rolls backwards for STOP_TIME seconds, or
 ## - leaves the track (it falls for FALL_TIME seconds first).
-## Keys: Esc quits, R restarts the run, P pauses/resumes.
+## Keys: Esc quits, R restarts the run, P pauses/resumes, M (before the start) switches between
+## the easy and realistic difficulty (see Sled.Difficulty).
 
 @onready var hud = $Control
 @onready var player = $World/Player/Sled
@@ -25,8 +27,10 @@ const STOP_SPEED := 0.5
 var track_position := 0.0
 var _prev_position := 0.0
 var _stopped_for := 0.0
-var _run_time := -1.0   # time since the start line [s], -1 before it
+var _run_time := -1.0   # time since the start line [s]; -1 before the start, -0.1 before the line
 var _run_over := false
+var _finished := false
+var _finish_time := 0.0
 
 func _ready():
 	# Keep handling keys while the game is paused.
@@ -36,25 +40,39 @@ func _ready():
 	player.steering_signal.connect(hud._on_steering_signal)
 	player.off_track_signal.connect(_on_off_track)
 	player.centerline = centerline
+	hud.show_message("Mode: %s" % _mode_name(), "Space: start     M: switch mode     Esc: quit")
+
+func _mode_name() -> String:
+	return "Realistic" if Sled.difficulty == Sled.Difficulty.REALISTIC else "Easy"
 
 func _physics_process(delta: float) -> void:
 	if get_tree().paused or _run_over or centerline.curve.point_count < 2:
 		return
 	var curve := centerline.curve
-	var baked := curve.get_baked_length()
+	var finish: float = track_data.finish_offset
 	var offset := curve.get_closest_offset(centerline.to_local(player.global_position))
-	# Scale the built centreline to the nominal track length from the data file: the centreline
-	# is built in steps and comes out about 2 % shorter, so the finish is at the data's length.
-	track_position = track_data.start_at + offset * track_data.nominal_length / baked
+	# Scale the built centreline to the track length from the data file (the curves are built in
+	# steps of the bake interval and come out slightly short), so the finish is at the data's length.
+	track_position = track_data.start_at + offset * track_data.nominal_length / finish
 	hud._on_distance_signal(int(track_position))
 
-	if _run_time >= 0.0:
+	if player.started and _run_time < -0.5:
+		hud.hide_message()
+		_run_time = -0.1
+	if _run_time >= 0.0 and not _finished:
 		_run_time += delta
-	elif track_position >= 0.0:
+	elif player.started and _run_time < 0.0 and track_position >= track_data.start_line:
+		# The run time starts when the sled crosses the start line.
 		_run_time = 0.0
 
-	if offset >= baked - 0.5:
-		_end_run("Finish!", "Time %.2f s     R: restart     Esc: quit" % _run_time)
+	if not _finished and offset >= finish:
+		_finished = true
+		player.finished = true
+		hud.show_message("Finish!  %.2f s" % _run_time, "%s mode" % _mode_name())
+	if _finished:
+		# Run-out: wait until the sled has been braked to a stop.
+		if player.linear_velocity.length() < 0.3:
+			_end_run("Finish!  %.2f s" % _run_time, "%s mode     R: restart     Esc: quit" % _mode_name())
 		return
 
 	# Stopped or rolling backwards (only once the run is under way).
@@ -89,6 +107,11 @@ func _unhandled_input(event: InputEvent) -> void:
 		KEY_R:
 			get_tree().paused = false
 			get_tree().reload_current_scene()
+		KEY_M:
+			# Switch difficulty before the start; the scene is reloaded with the new settings.
+			if not player.started:
+				Sled.difficulty = Sled.Difficulty.EASY if Sled.difficulty == Sled.Difficulty.REALISTIC else Sled.Difficulty.REALISTIC
+				get_tree().reload_current_scene()
 		KEY_P:
 			if _run_over:
 				return

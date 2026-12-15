@@ -11,7 +11,7 @@ func create_mesh(curve: Curve3D, track_data: TrackData):
 	st.begin(Mesh.PRIMITIVE_TRIANGLES)
 		
 	var line_points = curve.get_baked_points()
-	track_data.length = curve.get_baked_length()
+	track_data.built_length = curve.get_baked_length()
 	var sections = []
 	
 	var Sx = track_data.start_at

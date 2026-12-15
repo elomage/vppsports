@@ -5,6 +5,11 @@ class_name Sled extends RigidBody3D
 ## Contains steering logic, parameter processing and physics.
 ##
 
+## Difficulty, kept across restarts: EASY (the sled keeps itself on a smooth line and steering
+## costs nothing) or REALISTIC (see [physics_realistic] in config.cfg and _apply_energy_model).
+enum Difficulty { EASY, REALISTIC }
+static var difficulty: Difficulty = Difficulty.EASY
+
 ## Sled speed notifications.
 signal speed_signal(speed: int)
 ## Sled banking angle notifications.
@@ -86,6 +91,29 @@ var centerline: Path3D = null
 ## Time without contact with the track [s], and whether off_track_signal was sent.
 var airborne_time: float = 0.0
 var off_track: bool = false
+## Realistic mode: steering by runner grip (a sideways acceleration proportional to the load on
+## the runners), losses from skidding and from the motion across the track.
+var steer_model: String = "force"
+var steer_grip: float = 0.0
+var steer_yaw: float = 0.0
+var skid_friction: float = 0.0
+var line_loss: float = 0.0
+## Wall and floor impacts: the part of the kinetic energy of the motion into the surface above
+## impact_threshold [m/s] that is lost (fraction, 0 = none).
+var impact_loss: float = 0.0
+var impact_threshold: float = 0.5
+var v_last: Vector3 = Vector3.ZERO
+## Energy lost since the start, per unit mass [J/kg], by cause (for tests and analysis).
+var losses := {"ice": 0.0, "skid": 0.0, "drag": 0.0, "impact": 0.0, "line": 0.0}
+## Load on the runners per unit mass [m/s^2] and contact normal, from the last physics step.
+var contact_acc: float = GRAVITY
+var contact_normal: Vector3 = Vector3.UP
+## Current steering input in [-1, 1] and the direction in which it pushes the sled.
+var steer_now: float = 0.0
+var steer_side: Vector3 = Vector3.ZERO
+## After the finish line the sled is braked at finish_brake [m/s^2] until it stops.
+var finished: bool = false
+var finish_brake: float = 6.0
 
 func _notification(what: int) -> void:
 	if what == NOTIFICATION_EXIT_TREE or what == NOTIFICATION_WM_CLOSE_REQUEST:
@@ -165,12 +193,20 @@ func _read_steering() -> float:
 
 # Applies a steering input in [-1, 1] (from the controller or a replayed recording).
 func _apply_steering(steer_input: float) -> float:
+	steer_now = steer_input
+	var forward = linear_velocity.normalized()
+	if steer_model == "grip":
+		# Realistic: the athlete twists the runners, which then carve sideways in the plane of the
+		# ice. The force grows with the load on the runners, so steering is weak on straights and
+		# strong in curves; the skid costs energy (see _apply_energy_model).
+		steer_side = contact_normal.cross(forward).normalized()
+		apply_central_force(steer_side * steer_input * steer_grip * contact_acc * mass)
+		return steer_input
 	var steer_force = steer_input * max_steer_force
 
 	# Linear movement (sideways).
-	var forward = linear_velocity.normalized()
-	var side = Vector3.UP.cross(forward).normalized()
-	apply_central_force(side * steer_force)
+	steer_side = Vector3.UP.cross(forward).normalized()
+	apply_central_force(steer_side * steer_force)
 	# Rotational movement.
 	apply_torque(Vector3.UP * steer_force * 0.15)
 	
@@ -237,6 +273,11 @@ func _set_config(config: ConfigFile):
 	line_damping_down = config.get_value("physics", "line_damping_down", line_damping_down)
 	rebound_limit = config.get_value("physics", "rebound_limit", rebound_limit)
 	yaw_alignment = config.get_value("physics", "yaw_alignment", yaw_alignment)
+	finish_brake = config.get_value("player", "finish_brake", finish_brake)
+	# Realistic mode: values from [physics_realistic] replace those from [physics].
+	if difficulty == Difficulty.REALISTIC and config.has_section("physics_realistic"):
+		for key in config.get_section_keys("physics_realistic"):
+			set(key, config.get_value("physics_realistic", key))
 	ride_params_path = config.get_value("player", "ride_params_path")
 	ride_trajectory_path = config.get_value("player", "ride_trajectory_path")	
 
@@ -292,6 +333,19 @@ func _apply_energy_model(state: PhysicsDirectBodyState3D) -> void:
 	for i in range(nc):
 		n_sum += state.get_contact_local_normal(i)
 		j_sum += state.get_contact_impulse(i).length()
+	if nc > 0:
+		contact_acc = j_sum / state.step / mass
+	if n_sum.length() > 0.01:
+		contact_normal = n_sum.normalized()
+	var ke_in := 0.5 * v.length_squared()
+	# Impact: velocity into the surface that the contact solver had to stop this step (predicted
+	# from the last step's velocity and gravity).
+	var impact_e := 0.0
+	if impact_loss > 0.0 and n_sum.length() > 0.01:
+		var v_pred := v_last + Vector3(0.0, -GRAVITY, 0.0) * state.step
+		var vin: float = -v_pred.dot(n_sum.normalized())
+		if vin > impact_threshold:
+			impact_e = impact_loss * 0.5 * (vin * vin - impact_threshold * impact_threshold)
 	if n_sum.length() > 0.01:
 		var n := n_sum.normalized()
 		var vn := v.dot(n)
@@ -305,7 +359,10 @@ func _apply_energy_model(state: PhysicsDirectBodyState3D) -> void:
 		var fwd := -state.transform.basis.x
 		fwd -= nn * fwd.dot(nn)
 		if vt.length() > 1.0 and fwd.length() > 0.1:
-			var err := fwd.normalized().signed_angle_to(vt.normalized(), nn)
+			# When steering by grip, the sled points slightly into the turn (steer_yaw radians at
+			# full input), so the player sees the runners twist.
+			var aim := vt.normalized().rotated(nn, steer_now * steer_yaw) if steer_yaw != 0.0 else vt.normalized()
+			var err := fwd.normalized().signed_angle_to(aim, nn)
 			var w := state.angular_velocity
 			var w_target := err * yaw_alignment
 			state.angular_velocity = w + nn * (w_target - w.dot(nn)) * (1.0 - exp(-20.0 * state.step))
@@ -317,14 +374,34 @@ func _apply_energy_model(state: PhysicsDirectBodyState3D) -> void:
 		var vc := v - tdir * v.dot(tdir)
 		var k := line_damping_up if vc.y > 0.0 else line_damping_down
 		v -= vc * (1.0 - exp(-k * state.step))
+	# Kinetic energy taken out above (rebounds, motion across the track). In easy mode the energy
+	# model gives it back as speed along the track; in realistic mode line_loss of it is lost, so
+	# a sled that swings across the track or bounces off the walls slows down.
+	var ke_removed: float = max(0.0, ke_in - 0.5 * v.length_squared())
 	var e_now := 0.5 * v.length_squared() + GRAVITY * state.transform.origin.y
 	var speed := v.length()
 	if not energy_model or is_nan(e_spec) or speed < 3.0 or not started or nc == 0:
+		# After the finish, at low speed: brake directly to a stop.
+		if finished and speed > 0.0:
+			v *= max(0.0, speed - finish_brake * state.step) / speed
+			e_now = 0.5 * v.length_squared() + GRAVITY * state.transform.origin.y
 		e_spec = e_now
 		state.linear_velocity = v
+		v_last = v
 		return
 	var contact_force := j_sum / state.step / mass
 	var drag := 0.5 * air_density * drag_area * speed * speed / mass
-	e_spec = min(e_spec - (ice_friction * contact_force + drag) * speed * state.step, e_now + 50.0)
+	var skid: float = skid_friction * abs(steer_now) * contact_force
+	# After the finish the athlete brakes: a steady deceleration of finish_brake (the run-out climb
+	# comes on top through the height in the energy balance).
+	var brake: float = finish_brake if finished else 0.0
+	losses["ice"] += ice_friction * contact_force * speed * state.step
+	losses["skid"] += skid * speed * state.step
+	losses["drag"] += drag * speed * state.step
+	losses["impact"] += impact_e
+	losses["line"] += line_loss * ke_removed
+	e_spec -= (ice_friction * contact_force + skid + drag + brake) * speed * state.step + line_loss * ke_removed + impact_e
+	e_spec = min(e_spec, e_now + 50.0)
 	var ke := e_spec - GRAVITY * state.transform.origin.y
 	state.linear_velocity = v.normalized() * sqrt(2.0 * ke) if ke > 0.5 else v
+	v_last = state.linear_velocity

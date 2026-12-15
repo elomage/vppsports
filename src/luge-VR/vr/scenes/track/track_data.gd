@@ -58,6 +58,15 @@ var length: float = 0.0
 ## Length from the data file (start of the model to the finish line), before the
 ## centreline is built; [member length] is later replaced by the built centreline length.
 var nominal_length: float = 0.0
+## Length of the built centreline from its first point to the finish line [m] (set by the centreline).
+var finish_offset: float = 0.0
+## Length of the whole built centreline, including the run-out [m] (set by the mesh).
+var built_length: float = 0.0
+## Run-out after the finish line: length [m] and rise per metre (uphill).
+var outrun_length: float = 150.0
+var outrun_rise: float = 0.12
+## Track position of the start line, where the run time starts [m] (the sled starts at about 0).
+var start_line: float = 2.0
 ## Width of the track.
 var width: float  = 0.0
 ## Base height of side walls in meters.
