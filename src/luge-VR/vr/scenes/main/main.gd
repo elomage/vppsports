@@ -29,20 +29,26 @@ var _prev_position := 0.0
 var _stopped_for := 0.0
 var _run_time := -1.0   # time since the start line [s]; -1 before the start, -0.1 before the line
 var _run_over := false
+## Run counter, so that a delayed off-track message from a previous run is ignored after a restart.
+var _run_id := 0
+const PLAYER_SCENE := preload("res://scenes/player/player.tscn")
 var _finished := false
 var _finish_time := 0.0
 
 func _ready():
 	# Keep handling keys while the game is paused.
 	process_mode = Node.PROCESS_MODE_ALWAYS
+	_attach_player()
+
+## Connects the sled to the HUD and puts it on the ice at the start (the track descends from its
+## first point, so the ice at the sled's start position lies below the sled's position in the scene).
+func _attach_player() -> void:
 	player.speed_signal.connect(hud._on_speed_signal)
 	player.angle_signal.connect(hud._on_rotation_signal)
 	player.steering_signal.connect(hud._on_steering_signal)
 	player.g_signal.connect(hud._on_g_signal)
 	player.off_track_signal.connect(_on_off_track)
 	player.centerline = centerline
-	# Put the sled on the ice at the start (the track descends from its first point, so the ice
-	# at the sled's start position lies below the sled's position in the scene).
 	if centerline.curve.point_count > 1:
 		var o: float = centerline.curve.get_closest_offset(centerline.to_local(player.global_position))
 		var ice: Vector3 = centerline.to_global(centerline.curve.sample_baked(o))
@@ -101,7 +107,10 @@ func _on_off_track():
 	if _run_over:
 		return
 	_run_over = true
+	var run := _run_id
 	await get_tree().create_timer(FALL_TIME).timeout
+	if run != _run_id:
+		return
 	hud.show_message("Oops! The sled left the track.", "R: restart     Esc: quit")
 	get_tree().paused = true
 
@@ -112,8 +121,7 @@ func _unhandled_input(event: InputEvent) -> void:
 		KEY_ESCAPE:
 			get_tree().quit()
 		KEY_R:
-			get_tree().paused = false
-			get_tree().reload_current_scene()
+			_restart()
 		KEY_M:
 			# Switch difficulty before the start; applied to the sled at once (no reload).
 			if not player.started:
@@ -128,3 +136,30 @@ func _unhandled_input(event: InputEvent) -> void:
 				hud.show_message("Paused", "P: resume     R: restart     Esc: quit")
 			else:
 				hud.hide_message()
+
+## Restarts the run at once: the track and scenery stay, the sled and the run state are reset.
+func _restart() -> void:
+	_run_id += 1
+	get_tree().paused = false
+	# A new sled (a fresh physics body, without contact data cached by the engine from the old
+	# run) at the start; the track and the scenery stay, so this takes only milliseconds.
+	var old: Node3D = player.get_parent()
+	var parent := old.get_parent()
+	var index := old.get_index()
+	var xform := old.transform
+	parent.remove_child(old)
+	old.queue_free()
+	var fresh: Node3D = PLAYER_SCENE.instantiate()
+	fresh.name = "Player"
+	fresh.transform = xform
+	parent.add_child(fresh)
+	parent.move_child(fresh, index)
+	player = fresh.get_node("Sled")
+	_attach_player()
+	track_position = 0.0
+	_prev_position = 0.0
+	_stopped_for = 0.0
+	_run_time = -1.0
+	_run_over = false
+	_finished = false
+	_finish_time = 0.0
