@@ -45,6 +45,10 @@ func _on_steering_signal(value):
 	else:
 		steer_right.value = abs(value)
 
+# Title of the steering panel: tells whether left and right are swapped (X key).
+func show_steering_swapped(swapped: bool) -> void:
+	$Steering/Label.text = "Steering swapped" if swapped else "Steering"
+
 # Centred message (off the track, paused) with a smaller hint line below.
 var _message: Label = null
 var _hint: Label = null

@@ -9,7 +9,7 @@ extends Node
 ## - stops or rolls backwards for STOP_TIME seconds, or
 ## - leaves the track (it falls for FALL_TIME seconds first).
 ## Keys: Esc quits, R restarts the run, P pauses/resumes, M (before the start) switches between
-## the easy and realistic difficulty (see Sled.Difficulty).
+## the easy and realistic difficulty (see Sled.Difficulty), X swaps left and right steering.
 
 @onready var hud = $Control
 @onready var player = $World/Player/Sled
@@ -53,7 +53,7 @@ func _attach_player() -> void:
 		var o: float = centerline.curve.get_closest_offset(centerline.to_local(player.global_position))
 		var ice: Vector3 = centerline.to_global(centerline.curve.sample_baked(o))
 		player.global_position.y = ice.y + 0.25
-	hud.show_message("Mode: %s" % _mode_name(), "Space: start     M: switch mode     Esc: quit")
+	hud.show_message("Mode: %s" % _mode_name(), "Space: start     M: switch mode     X: swap steering     Esc: quit")
 
 func _mode_name() -> String:
 	return "Realistic" if Sled.difficulty == Sled.Difficulty.REALISTIC else "Easy"
@@ -127,7 +127,11 @@ func _unhandled_input(event: InputEvent) -> void:
 			if not player.started:
 				Sled.difficulty = Sled.Difficulty.EASY if Sled.difficulty == Sled.Difficulty.REALISTIC else Sled.Difficulty.REALISTIC
 				player.apply_difficulty()
-				hud.show_message("Mode: %s" % _mode_name(), "Space: start     M: switch mode     Esc: quit")
+				hud.show_message("Mode: %s" % _mode_name(), "Space: start     M: switch mode     X: swap steering     Esc: quit")
+		KEY_X:
+			# Swap left and right steering, at any time; the steering panel shows the state.
+			Sled.swap_steering = not Sled.swap_steering
+			hud.show_steering_swapped(Sled.swap_steering)
 		KEY_P:
 			if _run_over:
 				return
