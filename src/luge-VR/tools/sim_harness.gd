@@ -9,12 +9,17 @@ extends Node
 ##   MAX_T      stop after this many seconds (default 200)
 ##   STEER_AT, STEER_DUR, STEER_STR, STEER_ACT  one steering input (start [s], duration [s],
 ##              strength 0-1, input action, default steer_left)
+##   MODE       "realistic" for the realistic difficulty (default easy)
+##   AUTOPILOT  gain [s/m] of a simple steering controller that steers against the sled's motion
+##              across the track, standing in for a player who keeps a smooth line (default off)
+##   SLED_<name>  overrides the sled property <name> after loading, e.g. SLED_skid_friction=0.005
 ##   SHOT1..SHOT3  times [s] at which to save a screenshot (needs a display, not --headless)
 ##
 ## Log columns: t [s], pos (track position from the start line) [m], speed [km/h], contact count,
 ## lat (offset from the centreline, + right) [m], vert (height above the centreline) [m],
 ## h (height) [m], yaw_err (heading vs direction of travel) [deg],
-## load_g (|dv/dt - g| / g averaged over the logging interval: the load felt by the athlete).
+## load_g (|dv/dt - g| / g averaged over the logging interval: the load felt by the athlete),
+## impact (impact losses so far [J/kg]), steer (steering input).
 ## At the end, one line "END t=... pos=... <message>" is printed and the run quits.
 
 var t := 0.0
@@ -36,12 +41,14 @@ func envf(k: String, d: float) -> float:
 
 func _ready() -> void:
 	process_mode = Node.PROCESS_MODE_ALWAYS
+	if OS.get_environment("MODE") == "realistic":
+		Sled.difficulty = Sled.Difficulty.REALISTIC
 	log_dir = OS.get_environment("LOG_DIR")
 	var tag := OS.get_environment("TAG")
 	if tag == "":
 		tag = "run"
 	logf = FileAccess.open(log_dir.path_join(tag + ".csv"), FileAccess.WRITE)
-	logf.store_line("t,pos,speed_kmh,contacts,lat,vert,h,yaw_err,load_g")
+	logf.store_line("t,pos,speed_kmh,contacts,lat,vert,h,yaw_err,load_g,impact,steer")
 
 func _physics_process(delta: float) -> void:
 	if done:
@@ -51,6 +58,8 @@ func _physics_process(delta: float) -> void:
 		if main == null:
 			return
 		s = main.player
+		for k in OS.get_environment("SLED_KEYS").split(",", false):
+			s.set(k, float(OS.get_environment("SLED_" + k)))
 	t += delta
 	# Start: presses of the push key every 0.5 s.
 	if pushed < int(envf("PUSHES", 5)) and t > 0.5 + pushed * 0.5:
@@ -68,6 +77,15 @@ func _physics_process(delta: float) -> void:
 			Input.action_press(act, envf("STEER_STR", 1.0))
 		elif t >= sa:
 			Input.action_release(act)
+	var kp := envf("AUTOPILOT", 0.0)
+	if kp > 0.0 and s.started:
+		var u: float = clamp(-kp * s.linear_velocity.dot(s.steer_side), -1.0, 1.0)
+		Input.action_release("steer_left")
+		Input.action_release("steer_right")
+		if u > 0.02:
+			Input.action_press("steer_right", u)
+		elif u < -0.02:
+			Input.action_press("steer_left", -u)
 	for k in ["SHOT1", "SHOT2", "SHOT3"]:
 		var at := envf(k, -1.0)
 		if at > 0.0 and t >= at and not has_meta(k):
@@ -92,9 +110,9 @@ func _physics_process(delta: float) -> void:
 		var cq := c.sample_baked(min(off + 1.0, c.get_baked_length()))
 		var right := (cq - cp).normalized().cross(Vector3.UP).normalized()
 		var d := lp - cp
-		logf.store_line("%.2f,%.1f,%.1f,%d,%.2f,%.2f,%.2f,%.1f,%.3f" % [t, main.track_position,
+		logf.store_line("%.2f,%.1f,%.1f,%d,%.2f,%.2f,%.2f,%.1f,%.3f,%.2f,%.2f" % [t, main.track_position,
 			vnow.length() * 3.6, s.get_contact_count(), d.dot(right), d.y, s.global_position.y,
-			_yaw_error(), (a_sum / max(a_n, 1)).length()])
+			_yaw_error(), (a_sum / max(a_n, 1)).length(), s.losses["impact"], s.steer_now])
 		a_sum = Vector3.ZERO
 		a_n = 0
 	var end := ""
@@ -109,6 +127,8 @@ func _physics_process(delta: float) -> void:
 			print("PHYS_MS median %.3f p95 %.3f" % [phys_ms[phys_ms.size() / 2], phys_ms[int(phys_ms.size() * 0.95)]])
 		logf.store_line("# END t=%.1f pos=%.1f msg=%s" % [t, main.track_position, end])
 		logf.close()
+		var L: Dictionary = s.losses
+		print("LOSSES J/kg ice %.0f skid %.0f drag %.0f impact %.0f line %.0f" % [L["ice"], L["skid"], L["drag"], L["impact"], L["line"]])
 		print("END t=%.1f pos=%.1f %s" % [t, main.track_position, end])
 		get_tree().quit()
 

@@ -16,9 +16,11 @@ if [ ! -d "$work/vr" ]; then
   sed -i '/^version_control\//d' "$work/vr/project.godot"
   cp "$here/sim_harness.gd" "$work/vr/sim_harness.gd"
   printf '\n[autoload]\n\nSimHarness="*res://sim_harness.gd"\n' >> "$work/vr/project.godot"
+  # One worker thread: the physics engine (Jolt) then gives identical results in repeated runs.
+  printf '\n[threading]\n\nworker_pool/max_threads=1\n' >> "$work/vr/project.godot"
   timeout 300 "$godot" --headless --path "$work/vr" --import >/dev/null 2>&1 || true
 fi
 for i in $(seq 1 "$n"); do
   env LOG_DIR="$work/logs" TAG="${TAG:-run}_$i" "$@" \
-    timeout 300 "$godot" --headless --fixed-fps 180 --path "$work/vr" 2>&1 | grep -E '^(END|PHYS_MS|SCRIPT ERROR)' || true
+    timeout 300 "$godot" --headless --fixed-fps 180 --path "$work/vr" 2>&1 | grep -E '^(END|LOSSES|PHYS_MS|SCRIPT ERROR)' || true
 done

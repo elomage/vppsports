@@ -77,4 +77,20 @@ func create_centerline(track: TrackData):
 				Sx += curve.bake_interval
 				slope = track.get_slope(track.normalize(Sx))
 		
+	# Straight from the exit of the last curve to the finish line (the data's track length).
+	var last_end: float = track.segments[track.segments.size() - 1].Sx_end
+	var finish_Sx: float = track.start_at + track.nominal_length
+	if finish_Sx > last_end + 0.1:
+		slope = track.get_slope(track.normalize(0.5 * (last_end + finish_Sx)))
+		point += direction * (finish_Sx - last_end)
+		point.y -= slope * (finish_Sx - last_end)
+		curve.add_point(point)
+	track.finish_offset = curve.get_baked_length()
+	
+	# Run-out after the finish: a straight, rising section where the sled is braked to a stop.
+	if track.outrun_length > 0.0:
+		point += direction * track.outrun_length
+		point.y += track.outrun_rise * track.outrun_length
+		curve.add_point(point)
+	
 	track.curvature.bake()
