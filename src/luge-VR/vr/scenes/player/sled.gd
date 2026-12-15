@@ -303,6 +303,13 @@ func _ready() -> void:
 	start_time = Time.get_ticks_msec() / 1000.0
 
 func _integrate_forces(state: PhysicsDirectBodyState3D) -> void:
+	# Before the start push the athlete holds the start handles: the sled settles onto the ice
+	# but does not slide down the start ramp.
+	if not started:
+		var v0 := state.linear_velocity
+		state.linear_velocity = Vector3(0.0, min(v0.y, 0.0), 0.0) if state.get_contact_count() == 0 else Vector3.ZERO
+		state.angular_velocity = Vector3.ZERO
+		return
 	# Off-track detection: a luge never flies for long, so a long time without contact
 	# means the sled has been thrown out of the track.
 	if state.get_contact_count() == 0 and (started or distance > 5.0):

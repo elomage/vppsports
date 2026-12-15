@@ -40,6 +40,12 @@ func _ready():
 	player.steering_signal.connect(hud._on_steering_signal)
 	player.off_track_signal.connect(_on_off_track)
 	player.centerline = centerline
+	# Put the sled on the ice at the start (the track descends from its first point, so the ice
+	# at the sled's start position lies below the sled's position in the scene).
+	if centerline.curve.point_count > 1:
+		var o: float = centerline.curve.get_closest_offset(centerline.to_local(player.global_position))
+		var ice: Vector3 = centerline.to_global(centerline.curve.sample_baked(o))
+		player.global_position.y = ice.y + 0.25
 	hud.show_message("Mode: %s" % _mode_name(), "Space: start     M: switch mode     Esc: quit")
 
 func _mode_name() -> String:
