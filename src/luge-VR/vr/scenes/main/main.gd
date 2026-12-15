@@ -35,6 +35,7 @@ func _ready():
 	player.angle_signal.connect(hud._on_rotation_signal)
 	player.steering_signal.connect(hud._on_steering_signal)
 	player.off_track_signal.connect(_on_off_track)
+	player.centerline = centerline
 
 func _physics_process(delta: float) -> void:
 	if get_tree().paused or _run_over or centerline.curve.point_count < 2:
