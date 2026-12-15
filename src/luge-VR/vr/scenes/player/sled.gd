@@ -10,6 +10,14 @@ class_name Sled extends RigidBody3D
 enum Difficulty { EASY, REALISTIC }
 static var difficulty: Difficulty = Difficulty.EASY
 
+## Load felt by the athlete in g (|dv/dt - g| / g, smoothed over g_smoothing seconds) and its
+## maximum since the start.
+signal g_signal(load_g: float, peak_g: float)
+@export var g_smoothing: float = 0.15
+var load_g: float = 1.0
+var peak_g: float = 1.0
+var _v_prev: Vector3 = Vector3.ZERO
+
 ## Sled speed notifications.
 signal speed_signal(speed: int)
 ## Sled banking angle notifications.
@@ -185,6 +193,8 @@ func _apply_pushing():
 		return
 	# The push adds energy: let the energy model start again from the new state.
 	e_spec = NAN
+	# Not a load on the athlete: keep the push out of the G meter.
+	_v_prev = linear_velocity
 
 # Steering input processing.
 # NOTE: Steering is inverse, that is, one uses left input to steer right and vice versa.
@@ -249,6 +259,14 @@ func _physics_process(delta: float) -> void:
 			0.0, 0.0, 0.0, 1.0
 		])
 	
+	if delta > 0.0 and started:
+		var acc := (linear_velocity - _v_prev) / delta
+		var raw := (acc - Vector3(0.0, -GRAVITY, 0.0)).length() / GRAVITY
+		load_g += (raw - load_g) * (1.0 - exp(-delta / g_smoothing))
+		if started and not finished:
+			peak_g = max(peak_g, load_g)
+	_v_prev = linear_velocity
+	g_signal.emit(load_g, peak_g)
 	steering_signal.emit(steer_input)
 	speed_signal.emit(int(speed))
 	angle_signal.emit(rotation_degrees.x)
@@ -274,12 +292,25 @@ func _set_config(config: ConfigFile):
 	rebound_limit = config.get_value("physics", "rebound_limit", rebound_limit)
 	yaw_alignment = config.get_value("physics", "yaw_alignment", yaw_alignment)
 	finish_brake = config.get_value("player", "finish_brake", finish_brake)
+	# Easy values of the settings that only realistic mode changes (so that switching back to easy
+	# restores them).
+	steer_model = config.get_value("physics", "steer_model", "force")
+	steer_grip = config.get_value("physics", "steer_grip", 0.0)
+	steer_yaw = config.get_value("physics", "steer_yaw", 0.0)
+	skid_friction = config.get_value("physics", "skid_friction", 0.0)
+	impact_loss = config.get_value("physics", "impact_loss", 0.0)
+	impact_threshold = config.get_value("physics", "impact_threshold", 0.5)
+	line_loss = config.get_value("physics", "line_loss", 0.0)
 	# Realistic mode: values from [physics_realistic] replace those from [physics].
 	if difficulty == Difficulty.REALISTIC and config.has_section("physics_realistic"):
 		for key in config.get_section_keys("physics_realistic"):
 			set(key, config.get_value("physics_realistic", key))
 	ride_params_path = config.get_value("player", "ride_params_path")
 	ride_trajectory_path = config.get_value("player", "ride_trajectory_path")	
+
+## Applies the current difficulty without reloading the scene (used when switching before the start).
+func apply_difficulty() -> void:
+	_set_config(FileUtils.load_config("res://config.cfg"))
 
 func _ready() -> void:
 	var cfg = FileUtils.load_config("res://config.cfg")
