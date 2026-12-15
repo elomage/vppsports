@@ -75,3 +75,62 @@ func _make_label(font_size: int, offset_y: float) -> Label:
 	label.add_theme_constant_override("outline_size", 8)
 	add_child(label)
 	return label
+
+# G meter (top right): load felt by the athlete, with a bar from 0 to G_MAX and the peak of the run.
+const G_MAX := 6.0
+var _g_value: Label = null
+var _g_peak: Label = null
+var _g_bar: ProgressBar = null
+var _g_fill: StyleBoxFlat = null
+
+func _build_g_meter() -> void:
+	var panel := PanelContainer.new()
+	var bg := StyleBoxFlat.new()
+	bg.bg_color = Color(0.008, 0.008, 0.008, 0.59)
+	bg.set_corner_radius_all(10)
+	bg.content_margin_left = 16; bg.content_margin_right = 16
+	bg.content_margin_top = 10; bg.content_margin_bottom = 12
+	panel.add_theme_stylebox_override("panel", bg)
+	panel.set_anchors_and_offsets_preset(Control.PRESET_TOP_RIGHT)
+	panel.grow_horizontal = Control.GROW_DIRECTION_BEGIN
+	panel.position += Vector2(-20, 20)
+	panel.custom_minimum_size = Vector2(190, 0)
+	var box := VBoxContainer.new()
+	panel.add_child(box)
+	var title := _g_label("LOAD", 16)
+	box.add_child(title)
+	_g_value = _g_label("1.0 g", 40)
+	box.add_child(_g_value)
+	_g_bar = ProgressBar.new()
+	_g_bar.min_value = 0.0
+	_g_bar.max_value = G_MAX
+	_g_bar.show_percentage = false
+	_g_bar.custom_minimum_size = Vector2(0, 12)
+	var back := StyleBoxFlat.new()
+	back.bg_color = Color(1, 1, 1, 0.15)
+	back.set_corner_radius_all(4)
+	_g_fill = StyleBoxFlat.new()
+	_g_fill.set_corner_radius_all(4)
+	_g_bar.add_theme_stylebox_override("background", back)
+	_g_bar.add_theme_stylebox_override("fill", _g_fill)
+	box.add_child(_g_bar)
+	_g_peak = _g_label("max 1.0 g", 16)
+	box.add_child(_g_peak)
+	add_child(panel)
+
+func _g_label(text: String, size: int) -> Label:
+	var l := Label.new()
+	l.text = text
+	l.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	l.add_theme_font_size_override("font_size", size)
+	l.add_theme_color_override("font_color", Color.WHITE)
+	return l
+
+func _on_g_signal(load_g: float, peak_g: float) -> void:
+	if _g_value == null:
+		_build_g_meter()
+	_g_value.text = "%.1f g" % load_g
+	_g_peak.text = "max %.1f g" % peak_g
+	_g_bar.value = min(load_g, G_MAX)
+	# Green up to 3 g, amber up to 4.5 g, red above.
+	_g_fill.bg_color = Color(0.30, 0.75, 0.40) if load_g < 3.0 else (Color(0.95, 0.70, 0.20) if load_g < 4.5 else Color(0.90, 0.25, 0.20))

@@ -38,6 +38,7 @@ func _ready():
 	player.speed_signal.connect(hud._on_speed_signal)
 	player.angle_signal.connect(hud._on_rotation_signal)
 	player.steering_signal.connect(hud._on_steering_signal)
+	player.g_signal.connect(hud._on_g_signal)
 	player.off_track_signal.connect(_on_off_track)
 	player.centerline = centerline
 	# Put the sled on the ice at the start (the track descends from its first point, so the ice
@@ -114,10 +115,11 @@ func _unhandled_input(event: InputEvent) -> void:
 			get_tree().paused = false
 			get_tree().reload_current_scene()
 		KEY_M:
-			# Switch difficulty before the start; the scene is reloaded with the new settings.
+			# Switch difficulty before the start; applied to the sled at once (no reload).
 			if not player.started:
 				Sled.difficulty = Sled.Difficulty.EASY if Sled.difficulty == Sled.Difficulty.REALISTIC else Sled.Difficulty.REALISTIC
-				get_tree().reload_current_scene()
+				player.apply_difficulty()
+				hud.show_message("Mode: %s" % _mode_name(), "Space: start     M: switch mode     Esc: quit")
 		KEY_P:
 			if _run_over:
 				return
