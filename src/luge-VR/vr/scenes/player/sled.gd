@@ -74,6 +74,7 @@ var air_density: float = 1.25
 var line_damping_up: float = 5.0
 var line_damping_down: float = 2.0
 var rebound_limit: float = 0.5
+var yaw_alignment: float = 10.0
 ## Specific mechanical energy followed by the energy model [J/kg].
 var e_spec: float = NAN
 ## Track centreline, set by the main scene (for the direction along the track).
@@ -210,6 +211,7 @@ func _set_config(config: ConfigFile):
 	line_damping_up = config.get_value("physics", "line_damping_up", line_damping_up)
 	line_damping_down = config.get_value("physics", "line_damping_down", line_damping_down)
 	rebound_limit = config.get_value("physics", "rebound_limit", rebound_limit)
+	yaw_alignment = config.get_value("physics", "yaw_alignment", yaw_alignment)
 	ride_params_path = config.get_value("player", "ride_params_path")
 	ride_trajectory_path = config.get_value("player", "ride_trajectory_path")	
 
@@ -270,6 +272,18 @@ func _apply_energy_model(state: PhysicsDirectBodyState3D) -> void:
 		var vn := v.dot(n)
 		if vn > rebound_limit:
 			v -= n * (vn - rebound_limit)
+	# Runner alignment: on the ice the sled slides along its runners, so its heading (-x) is
+	# turned towards the direction of travel by adjusting the yaw rate about the surface normal.
+	if n_sum.length() > 0.01 and v.length() > 2.0 and yaw_alignment > 0.0:
+		var nn := n_sum.normalized()
+		var vt := v - nn * v.dot(nn)
+		var fwd := -state.transform.basis.x
+		fwd -= nn * fwd.dot(nn)
+		if vt.length() > 1.0 and fwd.length() > 0.1:
+			var err := fwd.normalized().signed_angle_to(vt.normalized(), nn)
+			var w := state.angular_velocity
+			var w_target := err * yaw_alignment
+			state.angular_velocity = w + nn * (w_target - w.dot(nn)) * (1.0 - exp(-20.0 * state.step))
 	if nc > 0 and centerline != null and centerline.curve.point_count > 1:
 		var c := centerline.curve
 		var off := c.get_closest_offset(centerline.to_local(state.transform.origin))
