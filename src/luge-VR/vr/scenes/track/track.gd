@@ -13,6 +13,7 @@ func _set_config(config: ConfigFile):
 	track.physics_material_override.friction = config.get_value("track", "friction", track.physics_material_override.friction)
 	centerline.curve.bake_interval = config.get_value("track", "bake_interval", centerline.curve.bake_interval)
 	track_data.cross_section_points = config.get_value("track", "cross_section_points", track_data.cross_section_points)
+	track_data.wall_lead = config.get_value("track", "wall_lead", track_data.wall_lead)
 
 func _ready() -> void:
 	var cfg = FileUtils.load_config("res://config.cfg")

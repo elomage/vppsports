@@ -47,6 +47,11 @@ var start_time: float = 0
 var distance: float = 0
 ## Preloaded steering input values.
 var steering_values: Array = []
+## Median of the preloaded steering values (bow at rest) and largest deviation from it.
+var steering_rest: float = 0.0
+var steering_scale: float = 1.0
+## Game time at which the replay started (the start push) [s].
+var replay_start: float = -1.0
 ## Preloaded steering input timestamps.
 var stamps = PackedFloat32Array()
 ## Maximum possible preloaded steering input.
@@ -60,6 +65,19 @@ var ride_trajectory_poses: Array = []
 ## Whether the start push has been given, and how many paddle strokes followed.
 var started: bool = false
 var strokes: int = 0
+## Physics model (see _apply_energy_model); values from [physics] in config.cfg.
+const GRAVITY := 9.81
+var energy_model: bool = true
+var ice_friction: float = 0.004
+var drag_area: float = 0.04
+var air_density: float = 1.25
+var line_damping_up: float = 5.0
+var line_damping_down: float = 2.0
+var rebound_limit: float = 0.5
+## Specific mechanical energy followed by the energy model [J/kg].
+var e_spec: float = NAN
+## Track centreline, set by the main scene (for the direction along the track).
+var centerline: Path3D = null
 ## Time without contact with the track [s], and whether off_track_signal was sent.
 var airborne_time: float = 0.0
 var off_track: bool = false
@@ -73,15 +91,13 @@ func _notification(what: int) -> void:
 ## Finds steering input at specific time from preloaded input values.
 ## Uses linear interpolation between closest input values.
 func find_steer_input(time: float) -> float:
-	for i in range(stamps.size() - 1):
-		var before = stamps[i]
-		var after = stamps[i + 1]
-
-		if time >= before and time <= after:
-			var t = (time - before) / (after - before)
-			return lerp(steering_values[i], steering_values[i+1], t)
-
-	return steering_values[-1]
+	if stamps.size() < 2 or time <= stamps[0]:
+		return steering_rest if stamps.size() > 0 else 0.0
+	if time >= stamps[stamps.size() - 1]:
+		return steering_rest     # after the end of the recording: bow at rest
+	var i := stamps.bsearch(time) - 1
+	var f: float = (time - stamps[i]) / (stamps[i + 1] - stamps[i])
+	return lerp(float(steering_values[i]), float(steering_values[i + 1]), f)
 
 # Loads steering input from file into class variables.
 func _parse_steering_txt(file: FileAccess):
@@ -99,6 +115,10 @@ func _parse_steering_txt(file: FileAccess):
 	
 	steering_max = steering_values.max()
 	steering_min = steering_values.min()
+	var sorted_values = steering_values.duplicate()
+	sorted_values.sort()
+	steering_rest = sorted_values[sorted_values.size() / 2]
+	steering_scale = max(abs(steering_max - steering_rest), abs(steering_min - steering_rest), 1.0)
 
 # Start push and paddle strokes. Pushes act along the direction of travel (at rest: the start
 # direction, -Z), only near the start, and only a limited number of times, as in real luge.
@@ -117,8 +137,11 @@ func _apply_pushing():
 
 # Steering input processing.
 # NOTE: Steering is inverse, that is, one uses left input to steer right and vice versa.
-func _apply_steering() -> float:
-	var steer_input = Input.get_axis("steer_left", "steer_right") + Input.get_axis("steer_right_second", "steer_left_second")
+func _read_steering() -> float:
+	return Input.get_axis("steer_left", "steer_right") + Input.get_axis("steer_right_second", "steer_left_second")
+
+# Applies a steering input in [-1, 1] (from the controller or a replayed recording).
+func _apply_steering(steer_input: float) -> float:
 	var steer_force = steer_input * max_steer_force
 
 	# Linear movement (sideways).
@@ -138,12 +161,14 @@ func _physics_process(delta: float) -> void:
 	
 	var steer_input = 0.0
 	if not preload_input:
-		steer_input = _apply_steering()
-	else:
-		var input = find_steer_input(current_time)
-		# Normalizes in range from 0 to 1. Later is normalized in range from -1 to 1.
-		var input_norm = (input - steering_min) / float(steering_max - steering_min)
-		steer_input = ((input_norm * 2.0) - 1.0) * max_steer_force
+		steer_input = _apply_steering(_read_steering())
+	elif started:
+		# Replay: the recording starts with the start push; values centred on the median (bow at
+		# rest) and scaled by the largest deviation to [-1, 1].
+		if replay_start < 0.0:
+			replay_start = current_time
+		var input = find_steer_input(stamps[0] + current_time - replay_start)
+		steer_input = _apply_steering(clamp((input - steering_rest) / steering_scale, -1.0, 1.0))
 	
 	_apply_pushing()
 	
@@ -178,6 +203,13 @@ func _set_config(config: ConfigFile):
 	paddle_push = config.get_value("player", "paddle_push", paddle_push)
 	paddle_count = config.get_value("player", "paddle_count", paddle_count)
 	paddle_zone = config.get_value("player", "paddle_zone", paddle_zone)
+	energy_model = config.get_value("physics", "energy_model", energy_model)
+	ice_friction = config.get_value("physics", "ice_friction", ice_friction)
+	drag_area = config.get_value("physics", "drag_area", drag_area)
+	air_density = config.get_value("physics", "air_density", air_density)
+	line_damping_up = config.get_value("physics", "line_damping_up", line_damping_up)
+	line_damping_down = config.get_value("physics", "line_damping_down", line_damping_down)
+	rebound_limit = config.get_value("physics", "rebound_limit", rebound_limit)
 	ride_params_path = config.get_value("player", "ride_params_path")
 	ride_trajectory_path = config.get_value("player", "ride_trajectory_path")	
 
@@ -212,13 +244,48 @@ func _integrate_forces(state: PhysicsDirectBodyState3D) -> void:
 			off_track_signal.emit.call_deferred()
 	else:
 		airborne_time = 0.0
-	
-	# Makes collisions less dramatic
-	for i in range(state.get_contact_count()):
-		var normal = state.get_contact_local_normal(i)
-		var impulse = state.get_contact_impulse(i)
-		
-		apply_central_impulse(-normal * impulse.length() * 0.2)
-		   
-		var tangent = state.linear_velocity.slide(normal)
-		apply_central_force(-tangent * 0.2)
+	_apply_energy_model(state)
+
+## Sled physics on top of the physics engine.
+##
+## The contact solver of the physics engine decides where the sled goes, but on the polygonal
+## track surface it also dissipates far more energy than a real sled loses. Therefore the speed is
+## set from an energy balance: the specific mechanical energy e = v^2/2 + g*h decreases only by
+## ice friction (ice_friction * contact force) and air drag (0.5 * rho * drag_area * v^2), both per
+## unit mass. Besides that:
+## - rebounds from the surface faster than rebound_limit are removed;
+## - the motion across the track is damped (line_damping_up while climbing a wall,
+##   line_damping_down while coming down), standing in for the athlete stabilising the sled.
+## Airborne the sled is ballistic; at low speed (start, pushes) the engine is followed as it is.
+func _apply_energy_model(state: PhysicsDirectBodyState3D) -> void:
+	var v := state.linear_velocity
+	var nc := state.get_contact_count()
+	var n_sum := Vector3.ZERO
+	var j_sum := 0.0
+	for i in range(nc):
+		n_sum += state.get_contact_local_normal(i)
+		j_sum += state.get_contact_impulse(i).length()
+	if n_sum.length() > 0.01:
+		var n := n_sum.normalized()
+		var vn := v.dot(n)
+		if vn > rebound_limit:
+			v -= n * (vn - rebound_limit)
+	if nc > 0 and centerline != null and centerline.curve.point_count > 1:
+		var c := centerline.curve
+		var off := c.get_closest_offset(centerline.to_local(state.transform.origin))
+		var along := c.sample_baked(min(off + 1.0, c.get_baked_length())) - c.sample_baked(off)
+		var tdir := (centerline.global_transform.basis * along).normalized()
+		var vc := v - tdir * v.dot(tdir)
+		var k := line_damping_up if vc.y > 0.0 else line_damping_down
+		v -= vc * (1.0 - exp(-k * state.step))
+	var e_now := 0.5 * v.length_squared() + GRAVITY * state.transform.origin.y
+	var speed := v.length()
+	if not energy_model or is_nan(e_spec) or speed < 3.0 or not started or nc == 0:
+		e_spec = e_now
+		state.linear_velocity = v
+		return
+	var contact_force := j_sum / state.step / mass
+	var drag := 0.5 * air_density * drag_area * speed * speed / mass
+	e_spec = min(e_spec - (ice_friction * contact_force + drag) * speed * state.step, e_now + 50.0)
+	var ke := e_spec - GRAVITY * state.transform.origin.y
+	state.linear_velocity = v.normalized() * sqrt(2.0 * ke) if ke > 0.5 else v

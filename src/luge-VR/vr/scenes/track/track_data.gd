@@ -46,6 +46,8 @@ class Segment:
 	var turn: Directions = Directions.FORWARD
 	## Deflection angle (radians).
 	var angle: float = 0.0
+	## Highest wall height in the data within the segment (computed on first use; -1 = not yet).
+	var h_max: float = -1.0
 
 ## Point count for the cross section of the track. 
 ## The more points, the smoother are the side walls of the track.
@@ -194,64 +196,70 @@ func get_segment(at: float) -> Segment:
 			return s
 	return Segment.new()
 
-## Get cross section points at specific position on the track.
+## Distance before and after a curve over which its outer wall rises and falls [m] (see wall_height).
+var wall_lead: float = 25.0
+
+## Height of the wall on one side (turn = 1: the side that is the outer wall of curves with
+## turn = 1) at a position. It is default_height on straights. Near a curve that turns away from
+## this side it rises from wall_lead metres before the curve through the entry clothoid, stays at
+## the curve's highest data height through the arc, and falls over the exit clothoid and
+## wall_lead metres after the curve, so that the cross-section changes smoothly and a sled still
+## high on the wall at the curve exit is not dropped. Never below the interpolated data height.
+func wall_height(at: float, turn: int) -> float:
+	var h := default_height
+	for s in segments:
+		if s.type != SegmentTypes.CURVE or int(s.turn) != turn:
+			continue
+		if at < s.Sx_start - wall_lead or at > s.Sx_end + wall_lead:
+			continue
+		if s.h_max < 0.0:
+			s.h_max = 0.0
+			for k in range(41):
+				s.h_max = max(s.h_max, get_height(normalize(lerp(s.Sx_start, s.Sx_end, k / 40.0))))
+		var l_clothoid: float = clamp(s.length - s.angle * s.R_min, 1.0, s.length * 0.5)
+		var rise: float = clamp((at - (s.Sx_start - wall_lead)) / (l_clothoid + wall_lead), 0.0, 1.0)
+		var fall: float = clamp(((s.Sx_end + wall_lead) - at) / (l_clothoid + wall_lead), 0.0, 1.0)
+		var e: float = min(rise, fall)
+		e = e * e * (3.0 - 2.0 * e)
+		h = max(h, lerp(default_height, s.h_max, e))
+	if get_segment(at).type == SegmentTypes.CURVE:
+		h = max(h, get_height(normalize(at)))
+	return h
+
+## Wall profile of one side, after the designer's cross-sections of the curves: a circular arc
+## tangent to the floor (radius min(0.55 h, 1.25 m)) up to vertical, a vertical part, and a small
+## lip curling inwards at the top (height h). Returns n points from the floor to the top.
+func _wall_side(h: float, n: int) -> Array:
+	var half_width = width * 0.5
+	var rc: float = clamp(0.55 * h, 0.2, 1.25)
+	var rl: float = min(0.2, 0.15 * h)
+	var y_lip: float = max(rc, h - rl)
+	var n_arc := int(n * 0.6)
+	var n_vert := int(n * 0.15)
+	var n_lip := n - n_arc - n_vert
+	var pts = []
+	for i in range(n_arc):
+		var phi = (PI / 2) * i / float(n_arc - 1)
+		pts.append(Vector3(half_width + rc * sin(phi), rc * (1.0 - cos(phi)), 0.0))
+	for i in range(1, n_vert + 1):
+		pts.append(Vector3(half_width + rc, lerp(rc, y_lip, i / float(n_vert)), 0.0))
+	for i in range(1, n_lip + 1):
+		var th = (PI * 0.75) * i / float(n_lip)
+		pts.append(Vector3(half_width + rc - rl + rl * cos(th), y_lip + rl * sin(th), 0.0))
+	return pts
+
+## Get cross section points at specific position on the track (left wall top to right wall top).
 func get_cross_section_points(at: float) -> PackedVector3Array:
 	var points = PackedVector3Array()
 	points.resize(cross_section_points)
-	
-	var half_width = width * 0.5
-	# Middle of the shape - centerline point.
-	var middlepoint = floori(cross_section_points * 0.5)
-	# NOTE: Assuming fillet is 90 degrees and leaving 3 points for the top points of the wall.
-	var fillet_angles = MathUtils.lerp_list(deg_to_rad(-90), deg_to_rad(0), middlepoint-3)
-	var fillet_center = Vector2(half_width, R_fillet)
-	
-	var straight_wall = PackedVector3Array()
-	
-	for angle in fillet_angles:
-		var p = Vector3(
-			fillet_center.x + R_fillet * cos(angle),
-			fillet_center.y + R_fillet * sin(angle),
-			0.0
-		) 
-		straight_wall.append(p)
-	
-	straight_wall.append(Vector3(half_width + R_fillet, default_height, 0.0))
-	straight_wall.append(Vector3(half_width + R_fillet + length_barrier * 0.5, default_height, 0.0))
-	straight_wall.append(Vector3(half_width + R_fillet + length_barrier, default_height, 0.0))
-	straight_wall.reverse()
-	
-	var segment = get_segment(at)
-	# If it is a curve.
-	if segment.type == SegmentTypes.CURVE:
-		var c_norm = get_curvature(normalize(at)) / (1/segment.R_min)
-		var banking_start = clamp(c_norm*0.5, 0.0, 0.5)
-		var h = get_height(normalize(at))
-		#var t_b = abs((inverse_lerp(segment.Sx_start, segment.Sx_end, at)*2)-1)
-		
-		# NOTE: This definitely needs serious update.
-		var p0 = Vector2(half_width, 0.0)
-		var p1 = Vector2(half_width + 0.5 - banking_start, h * 0.25)
-		var p2 = Vector2(half_width + 1 + banking_start, h * 0.8)
-		var p3 = Vector2(half_width + 0.25 + banking_start, h)
-		
-		var curve_points = []
-		for i in range(middlepoint):
-			var t = i / float(middlepoint - 1)
-			curve_points.append(MathUtils.cubic_bezier(p0, p1, p2, p3, t))
-		
-		if segment.turn < 0:
-			for i in range(middlepoint):
-				points[i] = Vector3(-curve_points[middlepoint-1-i].x, curve_points[middlepoint-1-i].y, curve_points[middlepoint-1-i].z)
-				points[cross_section_points-1-i] = straight_wall[i]
-		else:
-			for i in range(middlepoint):
-				points[i] = Vector3(-straight_wall[i].x, straight_wall[i].y, straight_wall[i].z)
-				points[cross_section_points-1-i] = curve_points[middlepoint-1-i]
-	# If it is a straight trajectory.
-	else:
-		for i in range(middlepoint):
-			points[i] = Vector3(-straight_wall[i].x, straight_wall[i].y, straight_wall[i].z)
-			points[cross_section_points-1-i] = straight_wall[i]
-	
+	var mid = floori(cross_section_points * 0.5)
+	# Curves with turn = 1 have their outer wall on the right (+x) side of the cross-section.
+	var right = _wall_side(wall_height(at, 1), mid)
+	var left = _wall_side(wall_height(at, -1), mid)
+	for i in range(mid):
+		var l = left[mid - 1 - i]
+		points[i] = Vector3(-l.x, l.y, 0.0)
+		points[cross_section_points - 1 - i] = right[mid - 1 - i]
+	if cross_section_points % 2 == 1:
+		points[mid] = Vector3.ZERO
 	return points
