@@ -17,5 +17,5 @@ autoload there; the project itself is not changed. The variables and log columns
 the top of `sim_harness.gd`. To replay the strain recording, set `preload_input=true` in
 `WORK_DIR/vr/config.cfg`.
 
-Runs use a fixed 180 Hz physics step (`--fixed-fps 180`) and take about 10 s each. The physics engine
-is not fully deterministic, so repeated runs differ by a few tenths of a second.
+Runs use a fixed 180 Hz physics step (`--fixed-fps 180`) and take about 10 s each; repeated runs with
+the same settings give the same result.

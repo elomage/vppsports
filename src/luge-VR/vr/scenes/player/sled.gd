@@ -43,6 +43,8 @@ signal off_track_signal
 
 ## Timestamp of the start of the ride in seconds.
 var start_time: float = 0
+## Simulation time since the scene started [s].
+var sim_time: float = 0.0
 ## Distance ridden up to this moment.
 var distance: float = 0
 ## Preloaded steering input values.
@@ -52,6 +54,8 @@ var steering_rest: float = 0.0
 var steering_scale: float = 1.0
 ## Game time at which the replay started (the start push) [s].
 var replay_start: float = -1.0
+## Low-pass cut-off for the replayed recording [Hz] (0 = off).
+var replay_cutoff: float = 5.0
 ## Preloaded steering input timestamps.
 var stamps = PackedFloat32Array()
 ## Maximum possible preloaded steering input.
@@ -114,6 +118,18 @@ func _parse_steering_txt(file: FileAccess):
 		steering_values.append(value)
 		stamps.append(time/ 1000000.0)
 	
+	# Low-pass at replay_cutoff Hz (first order, forward and backward, so without delay): keeps the
+	# steering and removes the ice vibration.
+	if stamps.size() > 2 and replay_cutoff > 0.0:
+		var dt: float = (stamps[stamps.size() - 1] - stamps[0]) / (stamps.size() - 1)
+		var k: float = 1.0 - exp(-TAU * replay_cutoff * dt)
+		var y: float = float(steering_values[0])
+		for i in range(steering_values.size()):
+			y += k * (float(steering_values[i]) - y)
+			steering_values[i] = y
+		for i in range(steering_values.size() - 1, -1, -1):
+			y += k * (float(steering_values[i]) - y)
+			steering_values[i] = y
 	steering_max = steering_values.max()
 	steering_min = steering_values.min()
 	var sorted_values = steering_values.duplicate()
@@ -121,8 +137,8 @@ func _parse_steering_txt(file: FileAccess):
 	steering_rest = sorted_values[sorted_values.size() / 2]
 	steering_scale = max(abs(steering_max - steering_rest), abs(steering_min - steering_rest), 1.0)
 
-# Start push and paddle strokes. Pushes act along the direction of travel (at rest: the start
-# direction, -Z), only near the start, and only a limited number of times, as in real luge.
+# Start push and paddle strokes. Pushes act along the sled's heading, only near the start, and
+# only a limited number of times, as in real luge.
 func _apply_pushing():
 	if not Input.is_action_just_pressed("ui_accept"):
 		return
@@ -161,7 +177,9 @@ func _apply_steering(steer_input: float) -> float:
 	return steer_input
 
 func _physics_process(delta: float) -> void:
-	var current_time = (Time.get_ticks_msec() / 1000.0) - start_time
+	# Simulation time (physics steps), so that replay and logs stay correct if frames are late.
+	sim_time += delta
+	var current_time = sim_time
 	# Because forward is -Z and speed is m/s (so * -3.6).
 	var speed = linear_velocity.length() * 3.6
 	distance += linear_velocity.length() * delta
@@ -203,6 +221,7 @@ func _physics_process(delta: float) -> void:
 # Updates node parameters.
 func _set_config(config: ConfigFile):
 	preload_input = config.get_value("player", "preload_input")
+	replay_cutoff = config.get_value("player", "replay_cutoff", replay_cutoff)
 	max_steer_force = config.get_value("player", "max_steer_force")
 	mass = config.get_value("player", "mass")
 	save_ride_params = config.get_value("player", "save_ride_params")
