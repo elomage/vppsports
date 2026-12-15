@@ -68,10 +68,10 @@ var strokes: int = 0
 ## Physics model (see _apply_energy_model); values from [physics] in config.cfg.
 const GRAVITY := 9.81
 var energy_model: bool = true
-var ice_friction: float = 0.004
+var ice_friction: float = 0.005
 var drag_area: float = 0.04
 var air_density: float = 1.25
-var line_damping_up: float = 5.0
+var line_damping_up: float = 8.0
 var line_damping_down: float = 2.0
 var rebound_limit: float = 0.5
 var yaw_alignment: float = 10.0
@@ -126,15 +126,21 @@ func _parse_steering_txt(file: FileAccess):
 func _apply_pushing():
 	if not Input.is_action_just_pressed("ui_accept"):
 		return
-	var forward := Vector3.FORWARD
-	if linear_velocity.length() > 0.5:
-		forward = linear_velocity.normalized()
+	# Push along the sled's heading in the horizontal plane (the velocity can point downwards
+	# while the sled settles onto the ice at the start).
+	var forward := -global_transform.basis.x
+	forward.y = 0.0
+	forward = forward.normalized() if forward.length() > 0.1 else Vector3.FORWARD
 	if not started:
 		started = true
 		linear_velocity += forward * start_push
 	elif strokes < paddle_count and distance < paddle_zone:
 		strokes += 1
 		linear_velocity += forward * paddle_push
+	else:
+		return
+	# The push adds energy: let the energy model start again from the new state.
+	e_spec = NAN
 
 # Steering input processing.
 # NOTE: Steering is inverse, that is, one uses left input to steer right and vice versa.
