@@ -127,7 +127,7 @@ func _unhandled_input(event: InputEvent) -> void:
 			if not player.started:
 				Sled.difficulty = Sled.Difficulty.EASY if Sled.difficulty == Sled.Difficulty.REALISTIC else Sled.Difficulty.REALISTIC
 				player.apply_difficulty()
-				hud.show_message("Mode: %s" % _mode_name(), "Space: start     M: switch mode     X: swap steering     Esc: quit")
+				hud.show_message("Mode: %s" % _mode_name(), "Space: start     M: switch mode     X: swap steering	\nV: change view     Esc: quit")
 		KEY_X:
 			# Swap left and right steering, at any time; the steering panel shows the state.
 			Sled.swap_steering = not Sled.swap_steering
@@ -137,7 +137,7 @@ func _unhandled_input(event: InputEvent) -> void:
 				return
 			get_tree().paused = not get_tree().paused
 			if get_tree().paused:
-				hud.show_message("Paused", "P: resume     R: restart     Esc: quit")
+				hud.show_message("Paused", "P: resume     R: restart     Esc: quit \n V: change view")
 			else:
 				hud.hide_message()
 		KEY_V:
