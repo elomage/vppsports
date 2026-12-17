@@ -53,7 +53,7 @@ func _attach_player() -> void:
 		var o: float = centerline.curve.get_closest_offset(centerline.to_local(player.global_position))
 		var ice: Vector3 = centerline.to_global(centerline.curve.sample_baked(o))
 		player.global_position.y = ice.y + 0.25
-	hud.show_message("Mode: %s" % _mode_name(), "Space: start     M: switch mode     X: swap steering     Esc: quit")
+	hud.show_message("Mode: %s" % _mode_name(), "Space: start     M: switch mode     X: swap steering	 \nV: change view     Esc: quit")
 
 func _mode_name() -> String:
 	return "Realistic" if Sled.difficulty == Sled.Difficulty.REALISTIC else "Easy"
@@ -140,6 +140,15 @@ func _unhandled_input(event: InputEvent) -> void:
 				hud.show_message("Paused", "P: resume     R: restart     Esc: quit")
 			else:
 				hud.hide_message()
+		KEY_V:
+			var root := get_tree().current_scene
+			var cam_main := root.find_child("Camera3D", true, false) as Camera3D
+			var cam_fpv := root.find_child("Camera3D-FPV", true, false) as Camera3D
+			if cam_main and cam_fpv:
+				if cam_main.current:
+					cam_fpv.make_current()
+				else:
+					cam_main.make_current()
 
 ## Restarts the run at once: the track and scenery stay, the sled and the run state are reset.
 func _restart() -> void:
