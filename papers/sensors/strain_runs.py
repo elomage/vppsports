@@ -14,6 +14,10 @@ from scipy.signal import butter, sosfiltfilt, welch, correlate
 
 BASE = Path("data/RBubiss"); OUT = Path(__file__).parent
 FS = 655.0
+# Quarter bridge, reference = excitation voltage, gain 64 (R. Bubiss, 2026-12-15; firmware config.hpp):
+# V/Vexc = k*strain/4 (linear approximation, < 1 % error here), code = V/Vexc * gain * 2^23.
+GAUGE_FACTOR, GAIN = 2.10, 64
+UE = 4 / (GAUGE_FACTOR * GAIN * 2**23) * 1e6      # microstrain per count, nominal (no shunt calibration)
 RUNS = ["brauciens", "brauciens_2", "brauciens_3", "brauciens_4"]
 LABELS = {r: ["R1", "R4", "R5", "R7", "A1", "A3", "A4", "A5"] for r in RUNS[:2]}
 LABELS.update({r: ["R1", "R4", "R5", "R7", "R3", "R2", "R6", "R8"] for r in RUNS[2:]})
@@ -47,13 +51,19 @@ for run in RUNS:
             continue
         live.append(LABELS[run][ch - 1])
         m = (t >= a) & (t <= b)
-        x = r[m] - np.median(r[(t >= a - 10) & (t < a - 2)])   # zero = sled at rest before the start
+        x = UE * (r[m] - np.median(r[(t >= a - 10) & (t < a - 2)]))   # microstrain; zero = before the start
         f, p = welch(x - x.mean(), FS, nperseg=4096)
         def bp(lo, hi):
             k = (f >= lo) & (f < hi); return np.trapz(p[k], f[k])
         tot = bp(0.1, 300)
         data[(run, LABELS[run][ch - 1])] = (t[m] - a, sosfiltfilt(low, x), [bp(*q) / tot for q in [(0.1, .5), (.5, 5), (5, 50), (50, 300)]])
     lines.append(f"{run}: descent {a:.0f}-{b:.0f} s ({b - a:.0f} s); live gauges {' '.join(live)}")
+
+lines.append(f"scale: {UE:.5f} microstrain per count")
+for g in ["R4", "R7"]:
+    for run in RUNS:
+        x = data[(run, g)][1]; t = data[(run, g)][0]
+        lines.append(f"{g} {run}: 2 Hz signal min {x.min():.0f} (at {t[x.argmin()]:.0f} s), max {x.max():.0f}, 5-95 % {np.percentile(x, 5):.0f} to {np.percentile(x, 95):.0f} microstrain")
 
 # band shares over the runner gauges, all runs
 shares = np.array([v[2] for (run, g), v in data.items() if g.startswith("R")])
@@ -83,8 +93,8 @@ for k, g in enumerate(["R4", "R7"]):
     for run in ["brauciens_2", "brauciens_3", "brauciens_4"]:
         t, x, _ = data[(run, g)]
         lag = 0.0 if run == "brauciens_2" else -repeat("brauciens_2", run, g)[0]
-        ax[k].plot(t + lag, x / 1e3, lw=0.8, color=cols[run], label=f"run {RUNS.index(run) + 1}")
-    ax[k].set_ylabel(f"{g}  (counts $\\times10^3$)"); ax[k].grid(alpha=.3)
+        ax[k].plot(t + lag, x, lw=0.8, color=cols[run], label=f"run {RUNS.index(run) + 1}")
+    ax[k].set_ylabel(f"{g}  strain (µm/m)"); ax[k].grid(alpha=.3)
 ax[0].legend(ncol=3, fontsize=8, loc="lower left")
 ax[1].set_xlabel("time from the start of the descent (s)")
 fig.tight_layout(); fig.savefig(OUT / "Fig_strain_runs.pdf"); plt.close(fig)

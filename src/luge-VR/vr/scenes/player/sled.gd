@@ -118,6 +118,10 @@ var contact_acc: float = GRAVITY
 var contact_normal: Vector3 = Vector3.UP
 ## Current steering input in [-1, 1] and the direction in which it pushes the sled.
 var steer_now: float = 0.0
+## Input shown on the HUD: the side pressed, negative = left.
+var steer_shown: float = 0.0
+## Left and right swapped (X key); static, so the choice is kept when the run is restarted.
+static var swap_steering := false
 var steer_side: Vector3 = Vector3.ZERO
 ## After the finish line the sled is braked at finish_brake [m/s^2] until it stops.
 var finished: bool = false
@@ -197,9 +201,14 @@ func _apply_pushing():
 	_v_prev = linear_velocity
 
 # Steering input processing.
-# NOTE: Steering is inverse, that is, one uses left input to steer right and vice versa.
+# A positive result pushes the sled to the left. The keys are direct (left key = sled goes left).
+# The controller (instrumented sled) acts crosswise as on a real luge. swap_steering reverses both.
 func _read_steering() -> float:
-	return Input.get_axis("steer_left", "steer_right") + Input.get_axis("steer_right_second", "steer_left_second")
+	var keys := Input.get_axis("key_right", "key_left")
+	var controller := Input.get_axis("steer_left", "steer_right") + Input.get_axis("steer_right_second", "steer_left_second")
+	# The HUD shows the side that is pressed (negative = left), whichever way the sled goes.
+	steer_shown = controller - keys
+	return (keys + controller) * (-1.0 if swap_steering else 1.0)
 
 # Applies a steering input in [-1, 1] (from the controller or a replayed recording).
 func _apply_steering(steer_input: float) -> float:
@@ -240,6 +249,7 @@ func _physics_process(delta: float) -> void:
 			replay_start = current_time
 		var input = find_steer_input(stamps[0] + current_time - replay_start)
 		steer_input = _apply_steering(clamp((input - steering_rest) / steering_scale, -1.0, 1.0))
+		steer_shown = steer_input
 	
 	_apply_pushing()
 	
@@ -267,7 +277,7 @@ func _physics_process(delta: float) -> void:
 			peak_g = max(peak_g, load_g)
 	_v_prev = linear_velocity
 	g_signal.emit(load_g, peak_g)
-	steering_signal.emit(steer_input)
+	steering_signal.emit(steer_shown)
 	speed_signal.emit(int(speed))
 	angle_signal.emit(rotation_degrees.x)
 	distance_signal.emit(int(distance))

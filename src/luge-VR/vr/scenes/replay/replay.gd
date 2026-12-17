@@ -76,6 +76,7 @@ func setup(p_centerline: Path3D, p_track_data: TrackData, p_hud: Node) -> void:
 		add_child(label)
 		labels.append(label)
 	_camera = Camera3D.new()
+	_camera.name = "ReplayCamera"
 	_camera.fov = 70.0
 	add_child(_camera)
 	var layer := CanvasLayer.new()
@@ -143,11 +144,9 @@ func restart_playback() -> void:
 	if watching >= 0:
 		start_playback(watching)
 
-## Back to the simulator: the given camera (the player's) becomes current.
-func stop_watching(player_camera: Camera3D) -> void:
+## Back to the simulator (main.gd then makes the player's camera current).
+func stop_watching() -> void:
 	watching = -1
-	if is_instance_valid(player_camera):
-		player_camera.make_current()
 
 func _process(delta: float) -> void:
 	if rides.is_empty():
@@ -167,7 +166,7 @@ func _process(delta: float) -> void:
 		_info.text = ("PLAYBACK  %s  (%d/%d)   %.1f s   %s\n" % [
 			r["name"], watching + 1, rides.size(), max(_watch_time, 0.0),
 			("finish %.2f s" % r["finish_time"]) if r.get("finish_time") != null else ""]
-			+ "N: next ride     Space/R: from the start     G: ghosts %s     V: back to the simulator"
+			+ "N: next ride     Space/R: from the start     G: ghosts %s     B: back to the simulator"
 			% ("off" if show_others else "on"))
 	else:
 		var t := _race_time if _race_time >= 0.0 else 0.0

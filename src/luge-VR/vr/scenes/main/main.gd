@@ -10,11 +10,13 @@ extends Node
 ## - leaves the track (it falls for FALL_TIME seconds first).
 ## Keys: Esc quits, R restarts the run, P pauses/resumes, M (before the start) switches between
 ## the easy and realistic difficulty (see Sled.Difficulty), T (before the start) switches the
-## track ([track] tracks in config.cfg).
-## On a track with recorded rides (Sigulda, see scenes/replay/replay.gd), V (before the start)
+## track ([track] tracks in config.cfg), X swaps left and right steering, V changes the view
+## (chase camera / first person).
+## On a track with recorded rides (Sigulda, see scenes/replay/replay.gd), B (before the start)
 ## switches between the simulator and the playback of the recorded rides. In the playback the
 ## player's sled is switched off; N goes to the next ride, Space or R plays it from the start, and
-## V goes back to the simulator with a fresh sled. G shows/hides the (other) recorded rides in both.
+## B goes back to the simulator with a fresh sled. G shows/hides the ghosts (the other recorded
+## rides) in both.
 
 @onready var hud = $Control
 @onready var player = $World/Player/Sled
@@ -46,6 +48,8 @@ var _finished := false
 var _finish_time := 0.0
 ## Playback of the recorded rides instead of the simulator (V).
 var playback := false
+## First-person view (V) instead of the chase camera; kept over restarts.
+var _first_person := false
 
 func _ready():
 	# Keep handling keys while the game is paused.
@@ -72,9 +76,10 @@ func _attach_player() -> void:
 	_show_start_message()
 
 func _show_start_message() -> void:
-	var keys := "Space: start     M: switch mode     T: switch track"
+	var keys := "Space: start     M: switch mode     T: switch track     X: swap steering"
+	keys += "\nV: change view"
 	if replay and replay.has_rides():
-		keys += "     V: watch the recorded rides     G: ghosts on/off"
+		keys += "     B: watch the recorded rides     G: ghosts on/off"
 	keys += "     Esc: quit"
 	if not (replay and replay.has_rides()):
 		keys += "\nNo recorded rides on this track"
@@ -83,9 +88,10 @@ func _show_start_message() -> void:
 func _track_name() -> String:
 	return TRACK_SCRIPT.track_name(_cfg)
 
-## The player's own camera (the first camera of the sled).
+## The player's camera in the chosen view (V): the chase camera or the first-person one.
 func _player_camera() -> Camera3D:
-	return player.get_node_or_null("Camera3D")
+	var fpv: Camera3D = player.get_node_or_null("Camera3D-FPV")
+	return fpv if _first_person and fpv else player.get_node("Camera3D")
 
 func _mode_name() -> String:
 	return "Realistic" if Sled.difficulty == Sled.Difficulty.REALISTIC else "Easy"
@@ -171,9 +177,13 @@ func _unhandled_input(event: InputEvent) -> void:
 				Sled.difficulty = Sled.Difficulty.EASY if Sled.difficulty == Sled.Difficulty.REALISTIC else Sled.Difficulty.REALISTIC
 				player.apply_difficulty()
 				_show_start_message()
+		KEY_X:
+			# Swap left and right steering, at any time; the steering panel shows the state.
+			Sled.swap_steering = not Sled.swap_steering
+			hud.show_steering_swapped(Sled.swap_steering)
 		KEY_G:
 			replay.toggle_others()
-		KEY_V:
+		KEY_B:
 			# Simulator <-> playback of the recorded rides (from the start screen).
 			if playback:
 				_exit_playback()
@@ -193,9 +203,15 @@ func _unhandled_input(event: InputEvent) -> void:
 				return
 			get_tree().paused = not get_tree().paused
 			if get_tree().paused:
-				hud.show_message("Paused", "P: resume     R: restart     Esc: quit")
+				hud.show_message("Paused", "P: resume     R: restart     Esc: quit \n V: change view")
 			else:
 				hud.hide_message()
+		KEY_V:
+			# The playback has its own camera (it follows the watched ride).
+			if playback:
+				return
+			_first_person = not _first_person
+			_player_camera().make_current()
 
 ## Playback: the player's sled is hidden and switched off (no physics, no input), so nothing of
 ## the simulator runs meanwhile; the replay drives the camera and the HUD.
@@ -239,4 +255,6 @@ func _restart() -> void:
 	_finished = false
 	_finish_time = 0.0
 	replay.reset()
-	replay.stop_watching(_player_camera())
+	replay.stop_watching()
+	# The new sled's camera in the chosen view (the old sled's camera has gone).
+	_player_camera().make_current()

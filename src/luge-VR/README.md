@@ -30,7 +30,7 @@ Simulation was made using Godot game engine, more specifically, version 4.5.
 If `vr/recordings/<track>.json` exists for `data/track_<track>.json` (e.g. `recordings/sigulda.json`),
 the recorded rides on that track are shown as transparent sleds (ghosts, `scenes/replay/replay.gd`).
 The format is described in `vr/recordings/README.md`; the recordings themselves are not committed
-(`vr/.gitignore`). `V` on the start screen switches between the simulator and the playback of the
+(`vr/.gitignore`). `B` on the start screen switches between the simulator and the playback of the
 recorded rides (`N` next ride, `Space`/`R` from the start); `G` turns the ghosts (the other recorded
 rides) on or off in both. A track without recordings says so on the start screen.
 

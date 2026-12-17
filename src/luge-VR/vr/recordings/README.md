@@ -1,7 +1,7 @@
 # Recorded rides (ghosts)
 
 Put recorded rides here to see them in the simulator as transparent sleds ("ghosts"): alongside
-your own run, or on their own with `V` on the start screen (`G` turns them on or off).
+your own run, or on their own with `B` on the start screen (`G` turns them on or off).
 
 The files in this folder are **not committed** (`vr/.gitignore`), only this description. Keep
 the recordings themselves where they came from and copy or export them here.
