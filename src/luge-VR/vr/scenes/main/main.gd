@@ -9,7 +9,12 @@ extends Node
 ## - stops or rolls backwards for STOP_TIME seconds, or
 ## - leaves the track (it falls for FALL_TIME seconds first).
 ## Keys: Esc quits, R restarts the run, P pauses/resumes, M (before the start) switches between
-## the easy and realistic difficulty (see Sled.Difficulty).
+## the easy and realistic difficulty (see Sled.Difficulty), T (before the start) switches the
+## track ([track] tracks in config.cfg).
+## On a track with recorded rides (Sigulda, see scenes/replay/replay.gd), V (before the start)
+## switches between the simulator and the playback of the recorded rides. In the playback the
+## player's sled is switched off; N goes to the next ride, Space or R plays it from the start, and
+## V goes back to the simulator with a fresh sled. G shows/hides the (other) recorded rides in both.
 
 @onready var hud = $Control
 @onready var player = $World/Player/Sled
@@ -31,13 +36,24 @@ var _run_time := -1.0   # time since the start line [s]; -1 before the start, -0
 var _run_over := false
 ## Run counter, so that a delayed off-track message from a previous run is ignored after a restart.
 var _run_id := 0
+## The replay and track scripts have no class_name; they are preloaded here.
+const REPLAY_SCRIPT := preload("res://scenes/replay/replay.gd")
+const TRACK_SCRIPT := preload("res://scenes/track/track.gd")
+var replay: Node3D
+var _cfg: ConfigFile = FileUtils.load_config("res://config.cfg")
 const PLAYER_SCENE := preload("res://scenes/player/player.tscn")
 var _finished := false
 var _finish_time := 0.0
+## Playback of the recorded rides instead of the simulator (V).
+var playback := false
 
 func _ready():
 	# Keep handling keys while the game is paused.
 	process_mode = Node.PROCESS_MODE_ALWAYS
+	replay = REPLAY_SCRIPT.new()
+	replay.name = "Replay"
+	$World.add_child(replay)
+	replay.setup(centerline, track_data, hud)
 	_attach_player()
 
 ## Connects the sled to the HUD and puts it on the ice at the start (the track descends from its
@@ -53,13 +69,29 @@ func _attach_player() -> void:
 		var o: float = centerline.curve.get_closest_offset(centerline.to_local(player.global_position))
 		var ice: Vector3 = centerline.to_global(centerline.curve.sample_baked(o))
 		player.global_position.y = ice.y + 0.25
-	hud.show_message("Mode: %s" % _mode_name(), "Space: start     M: switch mode     Esc: quit")
+	_show_start_message()
+
+func _show_start_message() -> void:
+	var keys := "Space: start     M: switch mode     T: switch track"
+	if replay and replay.has_rides():
+		keys += "     V: watch the recorded rides     G: ghosts on/off"
+	keys += "     Esc: quit"
+	if not (replay and replay.has_rides()):
+		keys += "\nNo recorded rides on this track"
+	hud.show_message("%s  -  %s mode" % [_track_name(), _mode_name()], keys)
+
+func _track_name() -> String:
+	return TRACK_SCRIPT.track_name(_cfg)
+
+## The player's own camera (the first camera of the sled).
+func _player_camera() -> Camera3D:
+	return player.get_node_or_null("Camera3D")
 
 func _mode_name() -> String:
 	return "Realistic" if Sled.difficulty == Sled.Difficulty.REALISTIC else "Easy"
 
 func _physics_process(delta: float) -> void:
-	if get_tree().paused or _run_over or centerline.curve.point_count < 2:
+	if playback or get_tree().paused or _run_over or centerline.curve.point_count < 2:
 		return
 	var curve := centerline.curve
 	var finish: float = track_data.finish_offset
@@ -69,6 +101,7 @@ func _physics_process(delta: float) -> void:
 	track_position = track_data.start_at + offset * track_data.nominal_length / finish
 	hud._on_distance_signal(int(track_position))
 
+	replay.set_race_time(_run_time)
 	if player.started and _run_time < -0.5:
 		hud.hide_message()
 		_run_time = -0.1
@@ -81,11 +114,11 @@ func _physics_process(delta: float) -> void:
 	if not _finished and offset >= finish:
 		_finished = true
 		player.finished = true
-		hud.show_message("Finish!  %.2f s" % _run_time, "%s mode" % _mode_name())
+		hud.show_message("Finish!  %.2f s" % _run_time, "%s  -  %s mode" % [_track_name(), _mode_name()])
 	if _finished:
 		# Run-out: wait until the sled has been braked to a stop.
 		if player.linear_velocity.length() < 0.3:
-			_end_run("Finish!  %.2f s" % _run_time, "%s mode     R: restart     Esc: quit" % _mode_name())
+			_end_run("Finish!  %.2f s" % _run_time, "%s  -  %s mode     R: restart     Esc: quit" % [_track_name(), _mode_name()])
 		return
 
 	# Stopped or rolling backwards (only once the run is under way).
@@ -121,13 +154,40 @@ func _unhandled_input(event: InputEvent) -> void:
 		KEY_ESCAPE:
 			get_tree().quit()
 		KEY_R:
-			_restart()
+			if playback:
+				replay.restart_playback()
+			else:
+				_restart()
+		KEY_SPACE, KEY_ENTER:
+			# In the simulator the sled handles these itself (start push); in playback: from the start.
+			if playback:
+				replay.restart_playback()
+		KEY_N:
+			if playback:
+				replay.next_ride()
 		KEY_M:
 			# Switch difficulty before the start; applied to the sled at once (no reload).
-			if not player.started:
+			if not player.started and not playback:
 				Sled.difficulty = Sled.Difficulty.EASY if Sled.difficulty == Sled.Difficulty.REALISTIC else Sled.Difficulty.REALISTIC
 				player.apply_difficulty()
-				hud.show_message("Mode: %s" % _mode_name(), "Space: start     M: switch mode     Esc: quit")
+				_show_start_message()
+		KEY_G:
+			replay.toggle_others()
+		KEY_V:
+			# Simulator <-> playback of the recorded rides (from the start screen).
+			if playback:
+				_exit_playback()
+			elif not player.started:
+				if replay.has_rides():
+					_enter_playback()
+				else:
+					hud.show_message("No recorded rides on %s" % _track_name(), "T: switch track     Space: start     Esc: quit")
+		KEY_T:
+			# Switch track before the start: the track is built when the scene loads, so reload it.
+			if not player.started and not playback:
+				TRACK_SCRIPT.track_index = (TRACK_SCRIPT.track_index + 1) % TRACK_SCRIPT.track_paths(_cfg).size()
+				get_tree().paused = false
+				get_tree().reload_current_scene()
 		KEY_P:
 			if _run_over:
 				return
@@ -136,6 +196,21 @@ func _unhandled_input(event: InputEvent) -> void:
 				hud.show_message("Paused", "P: resume     R: restart     Esc: quit")
 			else:
 				hud.hide_message()
+
+## Playback: the player's sled is hidden and switched off (no physics, no input), so nothing of
+## the simulator runs meanwhile; the replay drives the camera and the HUD.
+func _enter_playback() -> void:
+	playback = true
+	get_tree().paused = false
+	player.get_parent().visible = false
+	player.process_mode = Node.PROCESS_MODE_DISABLED
+	hud.hide_message()
+	replay.start_playback(0)
+
+## Back to the simulator with a fresh sled at the start (as after a restart).
+func _exit_playback() -> void:
+	playback = false
+	_restart()
 
 ## Restarts the run at once: the track and scenery stay, the sled and the run state are reset.
 func _restart() -> void:
@@ -163,3 +238,5 @@ func _restart() -> void:
 	_run_over = false
 	_finished = false
 	_finish_time = 0.0
+	replay.reset()
+	replay.stop_watching(_player_camera())

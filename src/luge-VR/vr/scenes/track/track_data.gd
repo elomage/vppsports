@@ -65,6 +65,8 @@ var built_length: float = 0.0
 ## Run-out after the finish line: length [m] and rise per metre (uphill).
 var outrun_length: float = 150.0
 var outrun_rise: float = 0.12
+## Data file of the recorded rides on this track (set by track.gd; it need not exist).
+var recordings_path: String = ""
 ## Track position of the start line, where the run time starts [m] (the sled starts at about 0).
 var start_line: float = 2.0
 ## Width of the track.
@@ -175,7 +177,10 @@ func fill(data: Dictionary):
 	R_fillet = data["fillet_radius"]
 	length_barrier = data["length_curve_barrier"]
 	R_barrier = data["radius_curve_barrier"]
-	
+	# Optional: the track's own run-out after the finish (else the values from config.cfg).
+	outrun_length = data.get("outrun_length", outrun_length)
+	outrun_rise = data.get("outrun_rise", outrun_rise)
+
 	_create_segments(data["segments"])
 	_create_slope(data["segments"]["slopes"])
 	_create_height(data["segments"]["heights"])
