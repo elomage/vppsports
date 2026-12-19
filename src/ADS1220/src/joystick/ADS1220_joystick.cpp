@@ -1,16 +1,138 @@
 #include "pico/stdlib.h"
 #include "hardware/spi.h"
+#ifdef TARGET_PCB
+#include "hardware/sync.h"
+#include "hardware/structs/systick.h"
+#endif
 
 // Project includes
 #include "ads1220.hpp"
-#include "include/ads1220_pins.hpp"
-#include "include/config.hpp"
 
 #include "bsp/board_api.h"
 #include "tusb.h"
 #include "usb_descriptors.h"
 
-// To use shorter name when using structs with ADS1220 configuration register constants
+// Local joystick configuration (keeps joystick independent from include/config.hpp)
+#define DUAL_CHANNEL_MODE
+
+// Uncomment ONLY when connecting 350 Ohm gauges to the 120 Ohm PCB without 180 Ohm parallel resistors
+// #define PCB_350_OHM_SENSORS
+
+#ifdef TARGET_PCB
+// 4-layer custom PCB (vppsports-MSB) pins
+#define SPI_ADC spi0
+#define MISO_PIN 0
+#define MOSI_PIN 3
+#define SCK_PIN 2
+#define CS_PIN 1
+#define DRDY_PIN 4
+#define WS2812_PIN 15
+#define MODE_SELECT_PIN 14 // unused on PCB
+#else
+// Prototype Pico perfboard pins (RTU presentation build)
+#define SPI_ADC spi0
+#define MISO_PIN 4
+#define MOSI_PIN 3
+#define SCK_PIN 2
+#define CS_PIN 7
+#define DRDY_PIN 6
+#define MODE_SELECT_PIN 14
+#endif
+
+// SPI settings
+#define ADC_SPI_FREQ 1000000
+#define ADC_SPI_MODE 1
+#define ADC_BITS_TRANSFER 8
+#define VREF_VOLTAGE (3.3f)
+
+// ADS1220 CONFIG0 & CONFIG1
+#define ADC_MUX ADS1220_REG::Config0::MUX_AIN0_AIN1
+#if defined(TARGET_PCB) && defined(PCB_350_OHM_SENSORS)
+#define ADC_GAIN ADS1220_REG::Config0::GAIN_2
+#define ADC_PGA_BYPASS true
+#define ADC_DATA_RATE ADS1220_REG::Config1::DR_330SPS
+#define ADC_MODE ADS1220_REG::Config1::MODE_NORMAL
+#else
+#define ADC_GAIN ADS1220_REG::Config0::GAIN_64
+#define ADC_PGA_BYPASS false
+#define ADC_DATA_RATE ADS1220_REG::Config1::DR_1000SPS
+#define ADC_MODE ADS1220_REG::Config1::MODE_TURBO
+#endif
+#define ADC_CONV_MODE true
+#define ADC_TEMP_MODE false
+#define ADC_BURNOUT false
+
+// ADS1220 CONFIG2
+#define ADC_VREF ADS1220_REG::Config2::VREF_AVDD_AVSS
+#define ADC_FIR ADS1220_REG::Config2::FIR_NONE
+#define ADC_PSW false
+#define ADC_IDAC ADS1220_REG::Config2::IDAC_OFF
+
+// Status RGB LED helper (active on TARGET_PCB, no-op on prototype)
+#ifdef TARGET_PCB
+static inline void delay_cycles(uint32_t cycles)
+{
+    uint32_t start = systick_hw->cvr;
+    while (((start - systick_hw->cvr) & 0x00FFFFFFu) < cycles)
+    {
+    }
+}
+
+static void status_led_init()
+{
+    systick_hw->rvr = 0x00FFFFFFu;
+    systick_hw->cvr = 0;
+    systick_hw->csr = 0x5;
+    gpio_init(WS2812_PIN);
+    gpio_set_dir(WS2812_PIN, GPIO_OUT);
+    gpio_put(WS2812_PIN, 0);
+}
+
+static void status_led(uint8_t r, uint8_t g, uint8_t b)
+{
+    uint32_t grb = ((uint32_t)g << 16) | ((uint32_t)r << 8) | (uint32_t)b;
+    uint32_t mask = 1u << WS2812_PIN;
+    uint32_t irq = save_and_disable_interrupts();
+    for (int i = 23; i >= 0; i--)
+    {
+        if (grb & (1u << i))
+        {
+            sio_hw->gpio_set = mask;
+            delay_cycles(90);
+            sio_hw->gpio_clr = mask;
+            delay_cycles(48);
+        }
+        else
+        {
+            sio_hw->gpio_set = mask;
+            delay_cycles(35);
+            sio_hw->gpio_clr = mask;
+            delay_cycles(95);
+        }
+    }
+    restore_interrupts(irq);
+    sleep_us(100);
+}
+#else
+static inline void status_led_init() {}
+static inline void status_led(uint8_t r, uint8_t g, uint8_t b)
+{
+    (void)r;
+    (void)g;
+    (void)b;
+}
+#endif
+
+enum SystemState
+{
+    STATE_IDLE = 0,
+    STATE_RECORDING = 1,
+    STATE_TRANSMITTING = 2,
+    STATE_CALIBRATING = 3,
+    STATE_JOYSTICK = 4
+};
+
+// To use shorter name when using structs with ADS1220 configuration register constants.
 using namespace ADS1220_REG;
 
 // Hardware objects
@@ -25,13 +147,15 @@ volatile bool button_pressed = false;
 volatile uint64_t last_button_press_time = 0;
 const uint DEBOUNCE_DELAY_MS = 200;
 
+static inline int32_t i32_abs(int32_t v) { return v < 0 ? -v : v; }
+
 // Calibration data
 struct CalibrationData
 {
-    int32_t min_raw1 = 2147483647;
-    int32_t max_raw1 = -2147483648;
-    int32_t min_raw2 = 2147483647;
-    int32_t max_raw2 = -2147483648;
+    int32_t zero1 = 0;
+    int32_t zero2 = 0;
+    int32_t peak_delta1 = 1; // signed max press deviation from zero1
+    int32_t peak_delta2 = 1; // signed max press deviation from zero2
     uint64_t calibration_start_time = 0;
 };
 
@@ -42,24 +166,29 @@ CalibrationData calibration = {};
 bool current_channel_one = true;
 
 // USB Callbacks from tinyUSB
-void tud_mount_cb(void) {
+void tud_mount_cb(void)
+{
     printf("USB device mounted\n");
 }
 
-void tud_umount_cb(void) {
+void tud_umount_cb(void)
+{
     printf("USB device unmounted\n");
 }
 
-void tud_suspend_cb(bool remote_wakeup_en) {
+void tud_suspend_cb(bool remote_wakeup_en)
+{
     (void)remote_wakeup_en;
     printf("USB device suspended\n");
 }
 
-void tud_resume_cb(void) {
+void tud_resume_cb(void)
+{
     printf("USB device resumed\n");
 }
 
-uint16_t tud_hid_get_report_cb(uint8_t instance, uint8_t report_id, hid_report_type_t report_type, uint8_t *buffer, uint16_t reqlen) {
+uint16_t tud_hid_get_report_cb(uint8_t instance, uint8_t report_id, hid_report_type_t report_type, uint8_t *buffer, uint16_t reqlen)
+{
     (void)instance;
     (void)report_id;
     (void)report_type;
@@ -68,7 +197,8 @@ uint16_t tud_hid_get_report_cb(uint8_t instance, uint8_t report_id, hid_report_t
     return 0;
 }
 
-void tud_hid_set_report_cb(uint8_t instance, uint8_t report_id, hid_report_type_t report_type, uint8_t const *buffer, uint16_t bufsize) {
+void tud_hid_set_report_cb(uint8_t instance, uint8_t report_id, hid_report_type_t report_type, uint8_t const *buffer, uint16_t bufsize)
+{
     (void)instance;
     (void)report_id;
     (void)report_type;
@@ -76,7 +206,8 @@ void tud_hid_set_report_cb(uint8_t instance, uint8_t report_id, hid_report_type_
     (void)bufsize;
 }
 
-void tud_hid_report_complete_cb(uint8_t instance, uint8_t const *report, uint16_t len) {
+void tud_hid_report_complete_cb(uint8_t instance, uint8_t const *report, uint16_t len)
+{
     (void)instance;
     (void)report;
     (void)len;
@@ -176,6 +307,17 @@ void init_hardware()
     // board_init();
     // tusb_init();
     // printf("USB initialized\n");
+
+#ifdef TARGET_PCB
+    // Keep the other 3 ADS1220 chips deselected on shared SPI0
+    const uint other_cs[] = {5, 7, 9};
+    for (uint pin : other_cs)
+    {
+        gpio_init(pin);
+        gpio_set_dir(pin, GPIO_OUT);
+        gpio_put(pin, 1);
+    }
+#endif
 
     adc = new ADS1220(SPI_ADC, CS_PIN, DRDY_PIN);
     init_sensor(*adc);
@@ -277,59 +419,88 @@ void handle_recording()
 
 void handle_calibrating()
 {
-    printf("=== CALIBRATION STATE: Flex both directions for 10 seconds! ===\n");
-    calibration.min_raw1 = 2147483647;
-    calibration.max_raw1 = -2147483648;
-    calibration.min_raw2 = 2147483647;
-    calibration.max_raw2 = -2147483648;
-    calibration.calibration_start_time = time_us_64();
-
+    printf("=== CALIBRATION: 2s HANDS OFF (zero), then 8s PRESS BOTH BOWS! ===\n");
     adc->start();
-    adc->writeRegister(CONFIG0, Config0::pack(ADS1220_REG::Config0::MUX_AIN0_AIN1, ADC_GAIN, ADC_PGA_BYPASS));
-    current_channel_one = true;
 
-    // for 10 seconds
-    while ((time_us_64() - calibration.calibration_start_time) < 10000000)
+#ifdef TARGET_PCB
+    status_led(0, 0, 60);
+#endif
+    // Phase 1: 2 seconds rest -> measure zero1 & zero2
+    int64_t sum1 = 0, sum2 = 0;
+    int32_t cnt1 = 0, cnt2 = 0;
+    uint64_t t0 = time_us_64();
+
+    while ((time_us_64() - t0) < 2000000)
     {
-
-        int32_t raw = adc->readDataRaw(true);
-
-        if (current_channel_one)
+        adc->writeRegister(CONFIG0, Config0::pack(ADS1220_REG::Config0::MUX_AIN0_AIN1, ADC_GAIN, ADC_PGA_BYPASS));
+        while (!adc->isDataReady(false))
         {
-            // Switch to AIN2/AIN3 for the next reading
-            adc->writeRegister(CONFIG0, Config0::pack(ADS1220_REG::Config0::MUX_AIN2_AIN3, ADC_GAIN, ADC_PGA_BYPASS));
+            tud_task();
+            tight_loop_contents();
         }
-        else
+        int32_t r1 = adc->readDataRaw(false);
+        if (r1 != 1)
         {
-            // Take the AIN0/AIN1 reading
-            adc->writeRegister(CONFIG0, Config0::pack(ADS1220_REG::Config0::MUX_AIN0_AIN1, ADC_GAIN, ADC_PGA_BYPASS));
+            sum1 += r1;
+            cnt1++;
         }
 
-        tud_task(); // COMMENTED OUT FOR TESTING
-
-        if (raw != 1)
+        adc->writeRegister(CONFIG0, Config0::pack(ADS1220_REG::Config0::MUX_AIN2_AIN3, ADC_GAIN, ADC_PGA_BYPASS));
+        while (!adc->isDataReady(false))
         {
-            if (current_channel_one)
-            {
-                if (raw < calibration.min_raw1)
-                    calibration.min_raw1 = raw;
-                if (raw > calibration.max_raw1)
-                    calibration.max_raw1 = raw;
-            }
-            else
-            {
-                if (raw < calibration.min_raw2)
-                    calibration.min_raw2 = raw;
-                if (raw > calibration.max_raw2)
-                    calibration.max_raw2 = raw;
-            }
+            tud_task();
+            tight_loop_contents();
         }
-        current_channel_one = !current_channel_one;
+        int32_t r2 = adc->readDataRaw(false);
+        if (r2 != 1)
+        {
+            sum2 += r2;
+            cnt2++;
+        }
     }
 
-    printf("Calibration complete! Min1: %ld, Max1: %ld | Min2: %ld, Max2: %ld\n",
-           calibration.min_raw1, calibration.max_raw1,
-           calibration.min_raw2, calibration.max_raw2);
+    calibration.zero1 = (cnt1 > 0) ? (int32_t)(sum1 / cnt1) : 0;
+    calibration.zero2 = (cnt2 > 0) ? (int32_t)(sum2 / cnt2) : 0;
+    calibration.peak_delta1 = 1;
+    calibration.peak_delta2 = 1;
+
+#ifdef TARGET_PCB
+    status_led(60, 45, 0);
+#endif
+
+    // Phase 2: 8 seconds -> press each bow inward to max
+    t0 = time_us_64();
+    while ((time_us_64() - t0) < 8000000)
+    {
+        adc->writeRegister(CONFIG0, Config0::pack(ADS1220_REG::Config0::MUX_AIN0_AIN1, ADC_GAIN, ADC_PGA_BYPASS));
+        while (!adc->isDataReady(false))
+        {
+            tud_task();
+            tight_loop_contents();
+        }
+        int32_t r1 = adc->readDataRaw(false);
+        if (r1 != 1)
+        {
+            int32_t d1 = r1 - calibration.zero1;
+            if (i32_abs(d1) > i32_abs(calibration.peak_delta1))
+                calibration.peak_delta1 = d1;
+        }
+
+        adc->writeRegister(CONFIG0, Config0::pack(ADS1220_REG::Config0::MUX_AIN2_AIN3, ADC_GAIN, ADC_PGA_BYPASS));
+        while (!adc->isDataReady(false))
+        {
+            tud_task();
+            tight_loop_contents();
+        }
+        int32_t r2 = adc->readDataRaw(false);
+        if (r2 != 1)
+        {
+            int32_t d2 = r2 - calibration.zero2;
+            if (i32_abs(d2) > i32_abs(calibration.peak_delta2))
+                calibration.peak_delta2 = d2;
+        }
+    }
+
     current_state = STATE_JOYSTICK;
 }
 
@@ -342,6 +513,9 @@ void handle_joystick()
     int32_t axis_X = 0;
     int32_t axis_Y = 0;
 
+#ifdef TARGET_PCB
+    status_led(0, 60, 0);
+#endif
     while (current_state == STATE_JOYSTICK)
     {
         tud_task(); // COMMENTED OUT FOR TESTING
@@ -358,8 +532,9 @@ void handle_joystick()
         // Phase 1: Read CH1 (AIN0/AIN1)
         adc->writeRegister(CONFIG0, Config0::pack(ADS1220_REG::Config0::MUX_AIN0_AIN1, ADC_GAIN, ADC_PGA_BYPASS));
 
-        while (!adc->isDataReady(false)) //while data is not ready(conversion going)
+        while (!adc->isDataReady(false)) // while data is not ready(conversion going)
         {
+            tud_task();
             tight_loop_contents();
         }
 
@@ -370,6 +545,7 @@ void handle_joystick()
 
         while (!adc->isDataReady(false))
         {
+            tud_task();
             tight_loop_contents();
         }
 
@@ -378,20 +554,21 @@ void handle_joystick()
         // Process and send if both reads valid
         if (current_raw_ch1 != 1 && current_raw_ch2 != 1)
         {
-            axis_X = map_val(current_raw_ch1, calibration.min_raw1, calibration.max_raw1, -127, 127);
-            axis_Y = map_val(current_raw_ch2, calibration.min_raw2, calibration.max_raw2, -127, 127);
+            axis_X = (int32_t)((int64_t)(current_raw_ch1 - calibration.zero1) * 127 / calibration.peak_delta1);
+            axis_Y = (int32_t)((int64_t)(current_raw_ch2 - calibration.zero2) * 127 / calibration.peak_delta2);
 
             // Clamp values
             if (axis_X > 127)
                 axis_X = 127;
-            if (axis_X < -127)
-                axis_X = -127;
+            if (axis_X < 0)
+                axis_X = 0;
             if (axis_Y > 127)
                 axis_Y = 127;
-            if (axis_Y < -127)
-                axis_Y = -127;
+            if (axis_Y < 0)
+                axis_Y = 0;
 
-            printf("Ch1(X): %ld | Ch2(Y): %ld\n", axis_X, axis_Y);
+            // printf("Ch1(X): %ld | Ch2(Y): %ld\n", axis_X, axis_Y);
+            tud_task();
             send_joystick_report((int8_t)axis_X, (int8_t)axis_Y);
         }
     }
@@ -412,7 +589,9 @@ void handle_transmitting()
 int main()
 {
     stdio_init_all();
-    sleep_ms(2000); // Wait for serial connection to establish
+    status_led_init();
+    status_led(60, 0, 0); // RED: starting up
+    sleep_ms(2000);       // Wait for serial connection to establish
 
     printf("\n\n=== PICO STARTED ===\n");
 
@@ -422,12 +601,18 @@ int main()
     board_init_after_tusb();
     printf("USB initialized\n");
 
+#ifndef TARGET_PCB
     setup_button();
+#endif
     sleep_ms(100);
     init_hardware();
     sleep_ms(100);
 
-    current_state = STATE_IDLE;
+#ifdef TARGET_PCB
+    current_state = STATE_CALIBRATING; // Auto-calibrate on power-up / RESET
+#else
+    current_state = STATE_IDLE; // Wait for GPIO 14 button press
+#endif
 
     while (true)
     {
