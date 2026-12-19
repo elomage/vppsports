@@ -18,6 +18,29 @@ func _set_config(config: ConfigFile):
 	track_data.outrun_rise = config.get_value("track", "outrun_rise", track_data.outrun_rise)
 	track_data.start_line = config.get_value("track", "start_line", track_data.start_line)
 
+## Index of the track chosen in the game ([track] tracks in config.cfg); -1 = segments_path.
+## Static, so that it survives the scene reload that switches the track (T key, see main.gd).
+static var track_index := -1
+
+## Data files of the tracks that can be chosen ([track] tracks, else only segments_path).
+static func track_paths(cfg: ConfigFile) -> Array:
+	var default_path: String = cfg.get_value("track", "segments_path")
+	var paths: Array = cfg.get_value("track", "tracks", [default_path])
+	if not paths.has(default_path):
+		paths.push_front(default_path)
+	return paths
+
+## Data file of the current track.
+static func segments_path(cfg: ConfigFile) -> String:
+	var paths := track_paths(cfg)
+	if track_index < 0:
+		track_index = paths.find(cfg.get_value("track", "segments_path"))
+	return paths[track_index % paths.size()]
+
+## Display name of the current track, from its file name (track_sigulda.json -> Sigulda).
+static func track_name(cfg: ConfigFile) -> String:
+	return segments_path(cfg).get_file().get_basename().trim_prefix("track_").capitalize()
+
 func _ready() -> void:
 	# The curve and multimesh are sub-resources of track.tscn, which Godot caches and shares
 	# between scene instances. Work on fresh copies, otherwise a restart (scene reload) appends
@@ -30,7 +53,11 @@ func _ready() -> void:
 	_set_config(cfg)
 	
 	# NOTE: Expects already sorted data.
-	var data = FileUtils.parse_json(cfg.get_value("track", "segments_path"))
+	var data_path := segments_path(cfg)
+	var data = FileUtils.parse_json(data_path)
+	# Recorded rides on this track, if there are any locally: data/track_X.json -> recordings/X.json
+	# (format: recordings/README.md).
+	track_data.recordings_path = "res://recordings/" + data_path.get_file().trim_prefix("track_")
 	
 	track_data.fill(data)
 	centerline.create_centerline(track_data)
