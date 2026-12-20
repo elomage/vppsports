@@ -3,7 +3,7 @@
 This project is an attempt to construct a simulation that can be used to simulate the sport of luge.
 The attempt still has significant room for improvement, but the baseline functionality has been laid down.
 
-Simulation was made using Godot game engine, more specifically, version 4.5.
+Simulation was made using Godot game engine, more specifically, version 4.8.
 
 ## Contents:
 
