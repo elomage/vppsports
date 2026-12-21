@@ -1,0 +1,17 @@
+<resources>
+    <string name="app_name">Pi Hub Control</string>
+    <string name="select_device">Select Raspberry Pi Device</string>
+    <string name="connect">Connect</string>
+    <string name="disconnect">Disconnect</string>
+    <string name="connecting">Connecting…</string>
+    <string name="connected">Connected</string>
+    <string name="status_disconnected">Disconnected</string>
+    <string name="connected_sensors">Connected Sensor Nodes</string>
+    <string name="no_sensors">No sensor nodes connected</string>
+    <string name="hub_controls">Hub Controls</string>
+    <string name="start_recording">Start Recording</string>
+    <string name="stop_recording">Stop Recording</string>
+    <string name="send_data">Send Data (Transfer)</string>
+    <string name="refresh_sensors">Refresh Sensors</string>
+    <string name="clear_error">Dismiss Error</string>
+</resources>
